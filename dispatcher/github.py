@@ -180,9 +180,19 @@ class GitHubClient:
         return rows
 
     def _issues(self, repository: Repository) -> list[dict]:
-        """Every issue of `repository`, open and closed (board.repo_issues),
+        return self.repo_issues(repository.repo)
+
+    def repo_issues(self, repo: str) -> list[dict]:
+        """Every issue of `repo`, open and closed, no PRs (board.repo_issues),
         read with the stored auth."""
-        return board.repo_issues(repository.repo, self._gh.repo(repository.repo))
+        return board.repo_issues(repo, self._gh.repo(repo))
+
+    def comments(self, repo: str, number: int) -> list[str]:
+        """The bodies of every comment on issue `number`."""
+        pages = json.loads(self._host(repo, [
+            "gh", "api", f"repos/{repo}/issues/{number}/comments?per_page=100",
+            "--paginate", "--slurp"]))
+        return [comment.get("body") or "" for page in pages for comment in page]
 
     def reconcile_board(self, repositories: list[Repository], tracks) -> project_board.Synced:
         """Future issues keep arriving (#230 D8): one project's open issues
@@ -269,12 +279,14 @@ class GitHubClient:
 
     # -- write side --------------------------------------------------------
 
-    def create_issue(self, repo: str, title: str, body: str) -> int:
+    def create_issue(self, repo: str, title: str, body: str,
+                     labels: tuple[str, ...] = ()) -> int:
         if self.dry_run:
             print(f"[dry-run] create_issue on {repo}: {title}")
             return 0
         out = self._host(repo, ["gh", "issue", "create", "--repo", repo,
-                    "--title", title, "--body", body])
+                    "--title", title, "--body", body,
+                    *(arg for label in labels for arg in ("--label", label))])
         return int(out.strip().rstrip("/").rsplit("/", 1)[-1])
 
     def set_status(self, repository: Repository, issue: int, status: str) -> None:
