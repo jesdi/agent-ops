@@ -20,8 +20,8 @@ over the target. `workspace.write_worktree_file` is the symlink-safe worktree
 variant and remains separate.
 
 **Triage probe cache**:
-The five-second, per-`Sources` cache of `triage.running()` and of the units the
-triage sweep and Sentry intake hold, used by the board. It stores a failed
+The five-second, per-`Sources` cache of `jobs.Held` (whether the triage sweep
+and the Sentry intake run), used by the board. It stores a failed
 probe as not running, uses the injected clock, and leaves the request files
 readable on every board load.
 

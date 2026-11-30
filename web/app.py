@@ -396,7 +396,8 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
         mail = sources.undelivered_counts()
         return read_model.build_board_snapshot(
             tasks, capacity=reading.config.capacity,
-            onboarding_running=sources.onboarding_running() + sources.intake_running(),
+            onboarding_running=sources.onboarding_running(),
+            held_units=sources.intake_running(),
             models={(t.repository, t.issue): _model_for(reading, t) for t in tasks},
             pinned_tracks={(t.repository, t.issue): _pinned_track(reading, t) for t in tasks},
             events=sources.events_tail(EVENTS_SCAN_LIMIT), queues=[],
@@ -425,7 +426,7 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
         reading = _reading(with_usage=True)
         tasks = sources.tasks()
         usage = _usage_view(reading)
-        claims_paused, triage_running = sources.triage_state()
+        claims_paused, held_units = sources.triage_state()
         queues, stale_any = _board_queues(sources, project_members)
         mail = sources.undelivered_counts()
         heartbeat = sources.pass_heartbeat()
@@ -441,8 +442,8 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
             usage=usage,
             queues=queues, queue_stale=stale_any,
             # One session-layer probe for both signals (cf. dispatcher run_pass).
-            claims_paused=claims_paused, triage_running=triage_running,
-            claims_paused_by=sources.claims_paused_by(),
+            paused_by=sources.claims_paused_by() if claims_paused else None,
+            held_units=held_units,
             undelivered=_board_undelivered(tasks, mail),
             wake_blocked=sources.wake_blocked_issues(),
             admissions=_board_admissions(reading, tasks),

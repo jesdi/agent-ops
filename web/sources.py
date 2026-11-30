@@ -14,7 +14,7 @@ from typing import Callable, Collection, Literal
 
 from dispatcher import (claims, containers, exams, eventlog, execution_overrides, failures,
                         messages as msgq,
-                        onboard, onboarding_sessions, priority, queue_ops, sentry_intake, state, task_artifacts, triage)
+                        jobs, onboard, onboarding_sessions, priority, queue_ops, sentry_intake, state, task_artifacts, triage)
 from dispatcher.usage import ProviderUsage
 from dispatcher.usage_providers import ADAPTERS, fetch_provider
 from dispatcher.config import Config, Repository, referenced_providers
@@ -139,7 +139,7 @@ class Sources:
         self._pr_exam = pr_exam or PrExam()
         self._rank_cache: dict[str, dict] = {}
         self._desc_cache: dict[tuple[str, int], dict] = {}
-        self._triage_running: tuple[float, bool, int] | None = None
+        self._held_cache: tuple[float, jobs.Held] | None = None
 
     @property
     def state_dir(self) -> Path:
@@ -439,63 +439,50 @@ class Sources:
         return onboarding_sessions.running(self.state_dir)
 
     def triage_state(self) -> tuple[bool, int]:
-        """(claims_paused, units the triage sweep and the Sentry intake hold)
+        """(claims paused, units the triage sweep and the Sentry intake hold)
         from at most ONE session-layer probe of each per TRIAGE_TTL_SECONDS
         window (the request files are read on every call).
 
-        Mirrors dispatcher/main.py's _run_pass, which evaluates triage.running()
-        once per pass: running() is a real subprocess with timeout=30, and asking
-        for the two signals separately would run it twice per board request.
+        Mirrors dispatcher/main.py's _run_pass: triage.running() is a real
+        subprocess with timeout=30, and asking for the two signals separately
+        would run it twice per board request.
 
-        Degrades to (False, 0) on any error: both are the non-blocking values. A
-        read failure must not make the console claim claims are paused, nor
-        reduce the effective capacity it shows. A raising probe is cached as not
-        running for the window, so a wedged server costs one slow probe per TTL,
-        not one per request.
+        A failed probe reads as not running: it must not make the console
+        claim claims are paused, nor reduce the capacity it shows. It is cached
+        as that for the window, so a wedged server costs one slow probe per
+        TTL, not one per request.
         """
-        running, held = self._probe_sweeps()
-        try:
-            paused = claims.requests_pending(self.state_dir) or running
-        except Exception:
-            paused = running
-        return paused, held
+        return bool(self._pauses()), self._held().units
 
-    def _probe_sweeps(self) -> tuple[bool, int]:
-        """(triage sweep running, units both sweeps hold), cached for
-        TRIAGE_TTL_SECONDS; see triage_state."""
-        cached = self._triage_running
+    def claims_paused_by(self) -> str:
+        """What claims wait for, in words; "" when nothing pauses them."""
+        titles = " and ".join(p.title for p in self._pauses())
+        return f"{titles} pending" if titles else ""
+
+    def _pauses(self) -> list[jobs.Pause]:
+        return jobs.pauses(self.state_dir, self._held().triage)
+
+    def _held(self) -> jobs.Held:
+        """The jobs that run, cached for TRIAGE_TTL_SECONDS; see triage_state."""
+        cached = self._held_cache
         if cached is not None and self._clock() - cached[0] < TRIAGE_TTL_SECONDS:
-            return cached[1:]
+            return cached[1]
         try:
             running = triage.running()
         except Exception:
             running = False
         try:
-            held = claims.sweeps_held(self.state_dir, running)
+            held = jobs.held(self.state_dir, running)
         except Exception:
-            held = int(running)
+            held = jobs.Held(running, False)
         # stamped after the probe: a slow (30 s) probe must not expire its own window
-        self._triage_running = (self._clock(), running, held)
-        return running, held
-
-    def claims_paused_by(self) -> str:
-        """What claims wait for, in words; "" when nothing pauses them. Reuses
-        triage_state's cached probe. Degrades to "" like it."""
-        try:
-            running, _ = self._probe_sweeps()
-            causes = []
-            if running or triage.load_request(self.state_dir) is not None:
-                causes.append("triage sweep")
-            if sentry_intake.pending(self.state_dir):
-                causes.append("Sentry intake")
-        except Exception:
-            return ""
-        return f"{' and '.join(causes)} pending" if causes else ""
+        self._held_cache = (self._clock(), held)
+        return held
 
     def intake_running(self) -> int:
-        """The Sentry intake's unit from its lock alone, for the snapshot,
+        """The Sentry intake's unit from local state alone, for the snapshot,
         which asks herdr nothing."""
-        return int(sentry_intake.locked(self.state_dir))
+        return int(sentry_intake.running(self.state_dir, tab=lambda: False))
 
     def events_tail(self, limit: int) -> list[dict]:
         # Degrade to [] rather than 500: an unreadable event log costs

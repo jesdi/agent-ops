@@ -5,13 +5,12 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import tempfile
 import sys
 from pathlib import Path
 
-from dispatcher import containers, exams, github_app, herdr, triage
+from dispatcher import containers, exams, github_app, runners, triage
 from dispatcher.state import state_lock
 from dispatcher.usage_providers import fetch_all
 
@@ -158,14 +157,7 @@ def session(cfg, *, run=subprocess.run):
         name = f"exam-{job.parent.parent.name}-{job.parent.name}"
         cmd = containers.exam_cmd(name, str(job), spec.get("records"), str(SCRIPT.parent),
                                   cfg.session_memory, cfg.session_cpus, model, str(prompt))
-        try:
-            run(cmd, capture_output=True, text=True, timeout=timeout, check=True)
-        except subprocess.TimeoutExpired:
-            try:
-                run(["podman", "kill", name], capture_output=True, text=True, timeout=60)
-            except Exception:
-                pass
-            raise
+        runners.run_container(run, name, cmd, timeout=timeout, check=True)
     return go
 
 
@@ -178,26 +170,19 @@ def tick(cfg, deps, usages, work) -> None:
          notify=deps.notifier.send, now=deps.clock, usages=usages)
 
 
-def _running() -> bool:
-    tab = herdr.Tab.find(TAB)
-    return tab is not None and tab.alive
-
-
 def _launch_env() -> dict[str, str]:
     """The runner tab's env: triage's, plus LAUNCH_ENV_VARS that are set."""
-    return {**triage._launch_env(),
-            **{var: os.environ[var] for var in LAUNCH_ENV_VARS if os.environ.get(var)}}
+    return {**triage._launch_env(), **runners.forwarded(LAUNCH_ENV_VARS)}
 
 
 def launch(cfg, config_path: str) -> None:
     """Once per pass: start the runner in its herdr tab when an exam has work. The pass
     never waits on an exam session; the runner outlives the pass's oneshot unit."""
-    if not exams.pending(cfg.state_dir) or _running():
+    if not exams.pending(cfg.state_dir) or runners.busy(TAB):
         return
-    tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB, triage._repo_dir(), env=_launch_env())
-    if tab is None or not tab.run(f"{shlex.quote(sys.executable)} -m dispatcher.main "
-                                  f"--config {shlex.quote(config_path)} --exam-run; exit"):
-        print("exam runner launch failed: herdr tab could not run it", file=sys.stderr)
+    failure = runners.launch(TAB, "--exam-run", config_path, _launch_env())
+    if failure:
+        print(f"exam runner launch failed: {failure}", file=sys.stderr)
 
 
 def _round(cfg, deps, work) -> None:

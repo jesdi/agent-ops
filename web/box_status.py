@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Callable, NamedTuple, TextIO
 from urllib.parse import quote
 
-from dispatcher import (claims, config, herdr, sentry_intake, services_config,
+from dispatcher import (config, herdr, jobs, sentry_intake, services_config,
                         sessions, state, triage)
 from dispatcher.status import HumanReason, Kind, ended, occupies
 from dispatcher.usage import unavailable
@@ -353,14 +353,14 @@ def _quarantine(root: Path) -> list[str]:
 
 def _verdict(cfg, root, now, units, tabs, tasks, hb, usages, marker) -> str:
     projects = {r.name: r.project for r in cfg.repositories}
-    held = _sweeps(root, tabs)
+    held, pauses = _held(root, tabs), _pauses(root, tabs)
     gate = read_model.usage_view(
         usages, now=now, pace=cfg.pace, default_model=cfg.models.gate_entry().model_id,
         mode="auto", routed=usages.keys(), pinned=cfg.models.pinned).gate
     blocker = read_model.local_blocker(
         hb, now=now, tasks=tasks, capacity=cfg.capacity, gate=gate,
-        claims_paused=_claims_paused(root, tabs),
-        triage_running=held, projects=projects, max_open=cfg.max_open)
+        claims_paused=bool(pauses),
+        held_units=held, projects=projects, max_open=cfg.max_open)
     if blocker == "dispatcher-down":
         return _stale_heartbeat(root, units, hb, now)
     timer_down = _timer_down(units)
@@ -368,7 +368,7 @@ def _verdict(cfg, root, now, units, tabs, tasks, hb, usages, marker) -> str:
         return timer_down
     if blocker is None:
         return "no local blocker — candidates need GitHub (see console)"
-    return f"not claiming: {blocker} ({_evidence(blocker, gate, usages, marker, root, projects, tasks, cfg, now, held)})"
+    return f"not claiming: {blocker} ({_evidence(blocker, gate, usages, marker, pauses, projects, tasks, cfg, now, held)})"
 
 
 def _stale_heartbeat(root, units, hb, now) -> str:
@@ -402,31 +402,25 @@ def _last_pass(root: Path, hb: dict | None, now: datetime) -> str:
             + ("custom schedule" if hb.get("custom") else f"interval {hb.get('interval_minutes')}m"))
 
 
-def _claims_paused(root: Path, tabs) -> bool:
-    return triage.TAB_LABEL in (tabs or ()) or claims.requests_pending(root)
+def _pauses(root: Path, tabs) -> list[jobs.Pause]:
+    return jobs.pauses(root, triage.TAB_LABEL in (tabs or ()))
 
 
-def _sweeps(root: Path, tabs) -> int:
+def _held(root: Path, tabs) -> int:
     """Units the triage sweep and the Sentry intake hold, by the tab snapshot."""
-    live = tabs or set()
-    return claims.sweeps_held(root, triage.TAB_LABEL in live,
-                              intake_tab=sentry_intake.TAB_LABEL in live)
+    live = tabs or ()
+    return jobs.held(root, triage.TAB_LABEL in live,
+                     intake_tab=lambda: sentry_intake.TAB_LABEL in live).units
 
 
-def _requests(root: Path, now: datetime) -> list[tuple[str, str, int]]:
-    """(name, file, age in minutes) of each pending sweep request."""
-    out = []
-    for name, file in (("triage", triage.REQUEST_FILE),
-                       ("sentry", sentry_intake.REQUEST_FILE)):
-        at = _time((_json(root / file) or {}).get("requested_at"))
-        if at:
-            out.append((name, file, _minutes(at, now)))
-    return out
+def _request_age(pause: jobs.Pause, now: datetime) -> str:
+    at = pause.requested_at
+    return f"{_minutes(at, now)}m old" if at else "unreadable"
 
 
-def _pause_evidence(root: Path, now: datetime) -> str:
-    return ", ".join(f"{file}, {age}m old"
-                     for _, file, age in _requests(root, now)) or "triage tab live"
+def _pause_evidence(pauses: list[jobs.Pause], now: datetime) -> str:
+    return ", ".join(f"{p.request}, {_request_age(p, now)}" if p.request
+                     else f"{p.job} tab live" for p in pauses)
 
 
 def _auth_evidence(marker: dict | None, now: datetime) -> str:
@@ -435,9 +429,9 @@ def _auth_evidence(marker: dict | None, now: datetime) -> str:
             if since else "usage unknowable")
 
 
-def _evidence(name, gate, usages, marker, root, projects, tasks, cfg, now, held):
+def _evidence(name, gate, usages, marker, pauses, projects, tasks, cfg, now, held):
     if name == "claims-paused":
-        return _pause_evidence(root, now)
+        return _pause_evidence(pauses, now)
     if name == "auth-dark":
         return _auth_evidence(marker, now)
     if name == "budget-blocked":
@@ -466,8 +460,8 @@ def _units_row(units, now) -> str:
     return ", ".join(failed) or "all active"
 
 
-def _holds(root, marker, now) -> str:
-    holds = [f"{name} request ({age}m old)" for name, _, age in _requests(root, now)]
+def _holds(root, pauses, marker, now) -> str:
+    holds = [f"{p.job} request ({_request_age(p, now)})" for p in pauses if p.request]
     if (root / "budget-stalled").exists():
         holds.append("budget-stalled")
     return " · ".join(holds + _auth_hold(marker, now) + _quarantine(root)) or "none"
@@ -615,8 +609,8 @@ def run(config_path: str, now: datetime, probes: Probes, out: TextIO) -> int:
         ("units", _or_unknown(units, units_why, lambda u: _units_row(u, now))),
         ("projects", " · ".join(f"{n}: {'PAUSED' if p else 'active'}"
                                 for n, p in names.items())),
-        ("holds", _holds(root, marker, now)),
-        ("slots", f"{_used(tasks, _sweeps(root, tabs))}/{cfg.capacity}"),
+        ("holds", _holds(root, _pauses(root, tabs), marker, now)),
+        ("slots", f"{_used(tasks, _held(root, tabs))}/{cfg.capacity}"),
         ("tasks", _tasks_row(root, tasks, now, tabs, tabs_why)),
         ("questions", _questions_row(tasks, now, cfg.console_url)),
         ("errors", _or_unknown(journal, journal_why, lambda j: _errors_row(j, now),

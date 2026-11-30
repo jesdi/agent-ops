@@ -291,7 +291,7 @@ def _no_room(cfg: Config, task: TaskState) -> str:
         return UNREADABLE_TASK_FILE
     others = [t for t in all_tasks
               if (t.repository, t.issue) != (task.repository, task.issue)]
-    if box_free(cfg.capacity, others, triage_running=False) <= 0:
+    if box_free(cfg.capacity, others, held_units=0) <= 0:
         return "capacity full"
     if allocate_slot(all_tasks, max_slots(cfg.capacity)) is None:
         return "no free slot"

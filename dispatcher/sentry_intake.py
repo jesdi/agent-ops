@@ -11,19 +11,17 @@ import itertools
 import json
 import logging
 import os
-import shlex
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 
-from dispatcher import (containers, github_app, herdr, host_auth, sentry_apply,
-                        sentry_text, state, triage)
+from dispatcher import (containers, github_app, host_auth, runners, sentry_apply,
+                        sentry_text, state)
 from dispatcher.config import Config, Repository, Sentry, by_project
-from dispatcher.models import DEFAULT_PROVIDER, Entry
+from dispatcher.models import DEFAULT_PROVIDER, Entry, split_model_id, triage_entry
 from dispatcher.prompts import render_sentry_intake_prompt
 from dispatcher.sentry_client import SentryClient, find_event, find_issue
 from dispatcher.sentry_store import Store
@@ -37,14 +35,13 @@ LOCK = "sentry/intake.lock"
 LAUNCHED = "sentry/launched"   # from a launch until its runner takes the lock
 # ponytail: a runner that dies before the lock holds its unit this long
 LAUNCH_GRACE_SECONDS = 10 * 60
-REQUEST_FILE = "sentry-request.json"
+REQUEST = runners.Request("sentry-request.json")
 TAB_LABEL = "sentry"
 RUNS_DIR = "sentry-runs"   # not under sentry/: a session mounts its own directory
 VERDICTS_FILE = "verdicts.json"
 MCP_SERVER = "sentry"
 CAP = sentry_apply.MAX_VERDICTS   # issues per Sentry project and run
 BODY_CHARS = 1000                 # of each open GitHub issue
-SESSION_TIMEOUT_SECONDS = 20 * 60
 # What the runner starts its container with. A herdr pane inherits the herdr
 # server's env, not the pass's. Never a secret: herdr gets `env` in its argv.
 LAUNCH_ENV_VARS = ("AGENT_OPS_STATE_DIR", "AGENT_OPS_COMMAND_WRAPPER",
@@ -101,25 +98,21 @@ def _launching(state_dir: str | Path) -> bool:
     return time.time() - launched < LAUNCH_GRACE_SECONDS
 
 
-def running(state_dir: str | Path) -> bool:
-    """The lock, a launch that has not taken it yet, or a busy tab. The tab
-    alone is not enough: a failed lookup reads as no tab."""
-    if locked(state_dir) or _launching(state_dir):
-        return True
-    tab = herdr.Tab.find(TAB_LABEL)
-    return tab is not None and tab.alive
+def tab_busy() -> bool:
+    return runners.busy(TAB_LABEL)
 
 
-def pending(state_dir: str | Path) -> bool:
-    """A request waits for its runner; it pauses new claims."""
-    return (Path(state_dir) / REQUEST_FILE).exists()
+def running(state_dir: str | Path, tab: Callable[[], bool] = tab_busy) -> bool:
+    """The lock, a launch that has not taken it yet, or a busy tab, which
+    `tab` looks up. The tab alone is not enough: a failed lookup reads as no
+    tab."""
+    return locked(state_dir) or _launching(state_dir) or tab()
 
 
 def enqueue(state_dir: str | Path) -> bool:
-    if pending(state_dir) or running(state_dir):
+    if REQUEST.pending(state_dir) or running(state_dir):
         return False
-    state.write_json_atomic(Path(state_dir) / REQUEST_FILE,
-                            {"requested_at": datetime.now(timezone.utc).isoformat()})
+    REQUEST.write(state_dir)
     return True
 
 
@@ -127,10 +120,10 @@ def tick(cfg: Config, deps, admit: Callable[[str], bool], config_path: str,
          free: int) -> int:
     """Once per pass: expire or launch a pending request; the capacity units a
     launch took. The request stays until the runner consumes it."""
-    if not pending(cfg.state_dir) or running(cfg.state_dir):
+    if not REQUEST.pending(cfg.state_dir) or running(cfg.state_dir):
         return 0
-    if _expired(cfg.state_dir):
-        (Path(cfg.state_dir) / REQUEST_FILE).unlink(missing_ok=True)
+    if REQUEST.expired(cfg.state_dir):
+        REQUEST.clear(cfg.state_dir)
         deps.notifier.send("sentry_report", project="all projects",
                            lines=["skipped: the intake did not start within 2 h"])
         return 0
@@ -139,33 +132,19 @@ def tick(cfg: Config, deps, admit: Callable[[str], bool], config_path: str,
     return int(_launch(cfg.state_dir, config_path))
 
 
-def _expired(state_dir: str) -> bool:
-    """An unreadable request is expired too."""
-    try:
-        doc = json.loads((Path(state_dir) / REQUEST_FILE).read_text())
-        requested = str(doc["requested_at"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return True
-    return triage.expired(requested, datetime.now(timezone.utc).isoformat())
-
-
 def _launch(state_dir: str, config_path: str) -> bool:
     """The tab gets no secret: its argv and env are visible, so the runner
     decrypts its own. A failed launch keeps the request for the next pass."""
-    env = {k: os.environ[k] for k in LAUNCH_ENV_VARS if os.environ.get(k)}
-    tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB_LABEL, triage._repo_dir(), env=env)
-    if tab is not None:
-        # Written first: the runner removes it, perhaps before `run` returns.
-        marker = Path(state_dir) / LAUNCHED
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-        # `; exit`: the shell ends with the runner, so the tab never reads as busy after it
-        if tab.run(f"{shlex.quote(sys.executable)} -m dispatcher.main "
-                   f"--config {shlex.quote(config_path)} --sentry-run; exit"):
-            return True
+    # Written first: the runner removes it, perhaps before `launch` returns.
+    marker = Path(state_dir) / LAUNCHED
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    failure = runners.launch(TAB_LABEL, "--sentry-run", config_path,
+                             runners.forwarded(LAUNCH_ENV_VARS))
+    if failure:
         marker.unlink(missing_ok=True)
-    log.warning("sentry runner launch failed: herdr tab could not run it")
-    return False
+        log.warning("sentry runner launch failed: %s", failure)
+    return not failure
 
 
 def run_standalone(cfg: Config, github) -> str:
@@ -197,15 +176,17 @@ def run(cfg: Config, state_dir: str, edges: Edges) -> str:
 
 def _entry(cfg: Config, admit) -> Entry | None:
     """The session's flags exist only in Claude."""
-    return next((e for e in cfg.models.triage
-                 if e.provider == DEFAULT_PROVIDER and admit(e.model_id)), None)
+    return triage_entry(
+        cfg.models,
+        lambda model: split_model_id(model)[0] == DEFAULT_PROVIDER and admit(model),
+        order=lambda entries: entries)
 
 
 def _locked(cfg: Config, state_dir: str, edges: Edges) -> str:
     entry = _entry(cfg, edges.admit)
     if entry is None:
         return "not admitted"
-    (Path(state_dir) / REQUEST_FILE).unlink(missing_ok=True)   # this run is it
+    REQUEST.clear(state_dir)   # this run is it
     run_id = edges.now().astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     intake = _Intake(cfg, state_dir, edges, entry, Store(state_dir), run_id,
                      itertools.count(1))
@@ -403,21 +384,13 @@ def _session_env(intake: _Intake) -> dict[str, str]:
     return {**own, "SENTRY_AUTH_TOKEN": intake.edges.secret("SENTRY_READ_TOKEN").strip()}
 
 
-def _kill(intake: _Intake, name: str) -> None:
-    try:
-        intake.edges.run(["podman", "kill", name], capture_output=True, text=True,
-                         timeout=60)
-    except Exception:  # noqa: BLE001 — the timeout is what gets reported
-        log.warning("could not kill %s", name, exc_info=True)
-
-
 def _run_container(intake: _Intake, name: str, cmd: list[str]) -> None:
     try:
-        proc = intake.edges.run(cmd, env=_session_env(intake), capture_output=True,
-                                text=True, timeout=SESSION_TIMEOUT_SECONDS)
+        proc = runners.run_container(intake.edges.run, name, cmd,
+                                     env=_session_env(intake))
     except subprocess.TimeoutExpired:
-        _kill(intake, name)
-        raise IntakeError(f"session timed out after {SESSION_TIMEOUT_SECONDS // 60} min")
+        raise IntakeError(f"session timed out after "
+                          f"{runners.SESSION_TIMEOUT_SECONDS // 60} min")
     if proc.returncode:
         log.warning("%s exited %s: %s", name, proc.returncode, (proc.stderr or "")[-300:])
 

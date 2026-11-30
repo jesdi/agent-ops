@@ -674,7 +674,7 @@ def test_occupies_decides_capacity():
                                                 status=waking(cause="next-stage")),
              make(issue=6, status=failed()), make(issue=7, status=CANCELED),
              make(issue=8, status=DONE)]
-    assert box_free(2, tasks, triage_running=False) == -1
+    assert box_free(2, tasks, held_units=0) == -1
     assert allocate_slot(tasks, max_slots=4) == 3
 
 

@@ -12,30 +12,11 @@ from dispatcher.state import TaskState
 from dispatcher.status import ended, occupies
 
 
-def box_free(capacity: int, tasks: list[TaskState], triage_running: int) -> int:
+def box_free(capacity: int, tasks: list[TaskState], held_units: int) -> int:
     """Free capacity across the whole box. `tasks` must be every task, not
     one repository's: capacity is one number shared by all repositories.
-    `triage_running` counts the units `sweeps_held` reports, which occupies()
-    cannot see."""
-    return capacity - sum(occupies(t.status) for t in tasks) - int(triage_running)
-
-
-# triage and sentry_intake are imported inside: both are above this module.
-
-def sweeps_held(state_dir: str | Path, triage_running: bool,
-                intake_tab: bool | None = None) -> int:
-    """Units held by the triage sweep and the Sentry intake: herdr tabs, not
-    tasks. `intake_tab` is what a tab snapshot already says; None asks herdr."""
-    from dispatcher import sentry_intake
-    intake = (sentry_intake.running(state_dir) if intake_tab is None
-              else intake_tab or sentry_intake.locked(state_dir))
-    return int(triage_running) + int(intake)
-
-
-def requests_pending(state_dir: str | Path) -> bool:
-    """A triage or Sentry request waits: no new claim until it is served."""
-    from dispatcher import sentry_intake, triage
-    return triage.load_request(state_dir) is not None or sentry_intake.pending(state_dir)
+    `held_units` are the units occupies() cannot see (jobs.Held)."""
+    return capacity - sum(occupies(t.status) for t in tasks) - held_units
 
 
 def open_tasks(tasks: list[TaskState]) -> list[TaskState]:
@@ -45,12 +26,12 @@ def open_tasks(tasks: list[TaskState]) -> list[TaskState]:
 
 
 def claim_room(capacity: int, max_open: int, tasks: list[TaskState],
-               triage_running: int) -> int:
+               held_units: int) -> int:
     """How many NEW issues this pass may claim: free capacity, further
     capped so the box never holds more than `max_open` unfinished tasks.
     Woken work and PR feedback are not claims and ignore `max_open`; only
     the claim round and the console's forecast go through here."""
-    return min(box_free(capacity, tasks, triage_running),
+    return min(box_free(capacity, tasks, held_units),
                max_open - len(open_tasks(tasks)))
 
 

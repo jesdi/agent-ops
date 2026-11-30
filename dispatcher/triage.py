@@ -5,32 +5,24 @@ workspace) via `Tab.ensure`; the tab's liveness is the capacity signal."""
 from __future__ import annotations
 
 import json
-import os
-import shlex
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dispatcher import (board, claims, containers, github_app, herdr, priority,
+from dispatcher import (board, containers, github_app, priority, runners,
                         task_tokens, triage_apply, triage_prefetch)
 from dispatcher.config import Config, policy_for, routed_providers
 from dispatcher.models import Entry, triage_entry, tracks_text
 from dispatcher.prompts import render_triage_prompt
-from dispatcher.state import load_all, write_json_atomic
+from dispatcher.state import write_json_atomic
 from dispatcher.usage import admits, verdict_note
 from dispatcher.usage_providers import fetch_all
 
 REQUEST_FILE = "triage-request.json"
+REQUEST = runners.Request(REQUEST_FILE)
 CURSORS_FILE = "triage_cursors.json"
 TRIAGE_DIR = "triage"
 TAB_LABEL = "triage"
-ACQUIRE_TIMEOUT_SECONDS = 2 * 3600
-SESSION_TIMEOUT_SECONDS = 20 * 60
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _cursor_now() -> str:
@@ -71,54 +63,16 @@ def _normalize_cursor(value: str) -> str | None:
 
 
 def running() -> bool:
-    """True while the sweep runs — the `triage` tab exists and its shell
-    is busy. Busy, not merely present: a finished runner sits at its
-    prompt (rare — the launch appends `; exit`) and a herdr server
-    restart restores every tab as a fresh shell wearing its old label;
-    either would otherwise read as a sweep that never ends and pause
-    claims forever. Unknown busyness fails closed to running."""
-    tab = herdr.Tab.find(TAB_LABEL)
-    return tab is not None and tab.alive
-
-
-def load_request(state_dir: str | Path) -> str | None:
-    p = Path(state_dir) / REQUEST_FILE
-    if not p.exists():
-        return None
-    try:
-        return str(json.loads(p.read_text())["requested_at"])
-    except (json.JSONDecodeError, KeyError, TypeError):
-        return None
+    """True while the sweep runs: its tab is busy. Claims pause and a unit is
+    held for it, so unknown busyness fails closed to running."""
+    return runners.busy(TAB_LABEL)
 
 
 def enqueue(state_dir: str | Path) -> bool:
-    if running() or load_request(state_dir) is not None:
+    if running() or REQUEST.pending(state_dir):
         return False
-    p = Path(state_dir) / REQUEST_FILE
-    write_json_atomic(p, {"requested_at": _now()}, indent=2)
+    REQUEST.write(state_dir)
     return True
-
-
-def clear_request(state_dir: str | Path) -> None:
-    (Path(state_dir) / REQUEST_FILE).unlink(missing_ok=True)
-
-
-def pending(state_dir: str | Path) -> bool:
-    return load_request(state_dir) is not None or running()
-
-
-def expired(requested_at: str, now_iso: str) -> bool:
-    """Fail closed on a timestamp that won't parse: a truncated or
-    hand-edited request file must expire (tick then clears it), not raise out
-    of every dispatcher pass and have guarded_pass file a pass-crash issue
-    until someone deletes the file by hand. Same idiom as main._grace_elapsed
-    and main._expired."""
-    try:
-        delta = (datetime.fromisoformat(now_iso)
-                 - datetime.fromisoformat(requested_at))
-    except (TypeError, ValueError):
-        return True
-    return delta.total_seconds() > ACQUIRE_TIMEOUT_SECONDS
 
 
 def load_cursors(state_dir: str | Path) -> dict[str, str]:
@@ -201,16 +155,10 @@ def _session(cfg: Config, repo: str, blob: dict, started_date: str,
                                 f"/triage/{prompt_name}", effort=entry.effort,
                                 gh_config=token_dir)
     try:
-        proc = run(cmd, capture_output=True, text=True,
-                   timeout=SESSION_TIMEOUT_SECONDS)
+        proc = runners.run_container(run, name, cmd)
     except subprocess.TimeoutExpired:
-        try:
-            run(["podman", "kill", name], capture_output=True, text=True,
-                timeout=60)
-        except Exception:
-            pass
         raise SweepError(f"session timed out after "
-                         f"{SESSION_TIMEOUT_SECONDS // 60} min")
+                         f"{runners.SESSION_TIMEOUT_SECONDS // 60} min")
     if not decisions_path.exists():
         stderr_tail = (proc.stderr or "")[-300:].strip()
         raise SweepError(
@@ -257,7 +205,7 @@ def _board(cfg: Config, repo: str, lines: list[str], run):
 
 
 def run_sweep(cfg: Config, deps, run=subprocess.run) -> None:
-    clear_request(cfg.state_dir)
+    REQUEST.clear(cfg.state_dir)
     task_tokens.prune_triage(cfg.state_dir)
     started = _cursor_now()  # the value every advanced cursor is set to
     started_date = started[:10]
@@ -325,11 +273,6 @@ LAUNCH_ENV_VARS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
                    "OP_SERVICE_ACCOUNT_TOKEN")  # the runner mints triage tokens via op
 
 
-def _repo_dir() -> str:
-    """The checkout the runner imports from — the tab's cwd."""
-    return str(Path(__file__).resolve().parents[1])
-
-
 def _launch_env() -> dict[str, str]:
     """The dispatcher's own credentials, forwarded into the sweep's tab as
     `--env` pairs (herdr's `tab create --env`).
@@ -345,29 +288,24 @@ def _launch_env() -> dict[str, str]:
     A variable that is unset is simply not forwarded — the runner's own
     fallbacks (containers._state_dir, Notifier's missing-credential warning)
     then apply, exactly as they would in-process."""
-    return {var: os.environ[var] for var in LAUNCH_ENV_VARS
-            if os.environ.get(var)}
+    return runners.forwarded(LAUNCH_ENV_VARS)
 
 
-def tick(cfg: Config, deps, config_path: str) -> bool:
-    """Once per dispatcher pass: expire or launch a pending request. The
-    request file survives until the runner consumes it, so claims stay
-    paused across the launch gap; the herdr tab's liveness is the running
-    signal (no separate marker to leak on a crash). True when this call
-    launched: the pass counts that unit without asking herdr again."""
-    if running():
+def tick(cfg: Config, deps, config_path: str, free: int) -> bool:
+    """Once per dispatcher pass: expire or launch a pending request, on the
+    `free` capacity units left. The request file survives until the runner
+    consumes it, so claims stay paused across the launch gap; the herdr tab's
+    liveness is the running signal (no separate marker to leak on a crash).
+    True when this call launched: the pass counts that unit without asking
+    herdr again."""
+    if not REQUEST.pending(cfg.state_dir) or running():
         return False
-    requested = load_request(cfg.state_dir)
-    if requested is None:
-        return False
-    if expired(requested, _now()):
-        clear_request(cfg.state_dir)
+    if REQUEST.expired(cfg.state_dir):
+        REQUEST.clear(cfg.state_dir)
         deps.notifier.send("triage_report",
                            lines=["skipped — no capacity within 2 h"])
         return False
-    # Box-wide, like every spawn site in main. No triage sweep is running here.
-    if claims.box_free(cfg.capacity, load_all(cfg.state_dir),
-                       triage_running=claims.sweeps_held(cfg.state_dir, False)) <= 0:
+    if free <= 0:
         return False  # wait for a natural release; never preempt
     return _launch(cfg, deps, config_path)
 
@@ -375,19 +313,8 @@ def tick(cfg: Config, deps, config_path: str) -> bool:
 def _launch(cfg: Config, deps, config_path: str) -> bool:
     """Start the sweep runner in its tab. A failed launch drops the request
     and reports it."""
-    tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB_LABEL, _repo_dir(),
-                           env=_launch_env())
-    if tab is None:
-        clear_request(cfg.state_dir)
-        deps.notifier.send("triage_report",
-                           lines=["launch failed: herdr tab could not be created"])
-        return False
-    # `; exit`: the tab's shell exits with the runner, so running() reads
-    # the finished sweep as idle rather than still running.
-    if not tab.run(f"{shlex.quote(sys.executable)} -m dispatcher.main "
-                   f"--config {shlex.quote(config_path)} --triage-run; exit"):
-        clear_request(cfg.state_dir)
-        deps.notifier.send("triage_report",
-                           lines=["launch failed: herdr pane run failed"])
-        return False
-    return True
+    failure = runners.launch(TAB_LABEL, "--triage-run", config_path, _launch_env())
+    if failure:
+        REQUEST.clear(cfg.state_dir)
+        deps.notifier.send("triage_report", lines=[f"launch failed: {failure}"])
+    return not failure

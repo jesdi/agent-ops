@@ -383,7 +383,8 @@ def build_board_snapshot(tasks: list[TaskState], *, capacity: int,
                          ghosts: list[GhostCard] | None = None,
                          pinned_tracks: dict[tuple[str, int], str] | None = None,
                          projects: Mapping[str, Project] | None = None,
-                         onboarding_running: int = 0
+                         onboarding_running: int = 0,
+                         held_units: int = 0
                          ) -> BoardSnapshot:
     """Cards and capacity without any live-service dependencies; `ghosts`
     join the Queued column."""
@@ -394,7 +395,7 @@ def build_board_snapshot(tasks: list[TaskState], *, capacity: int,
                         projects=projects or {})
     return BoardSnapshot(
         columns=_columns(_cards_by_column(cards), ghosts),
-        capacity=_capacity_view(tasks, capacity, onboarding_running),
+        capacity=_capacity_view(tasks, capacity, onboarding_running + held_units),
         median_cycle_seconds=median_cycle_seconds(events))
 
 
@@ -406,7 +407,7 @@ def _columns(by_column, ghosts: list[GhostCard] | None) -> list[Column]:
 
 
 def _capacity_view(tasks: list[TaskState], capacity: int,
-                   onboarding_running: int) -> CapacityView:
+                   held_units: int) -> CapacityView:
     # Which numbers, not just how many: the console colours a card by its
     # slot, and the gauge must light the same segments. slots_used is the
     # LENGTH of that list, never a second count — counting `slot != NO_SLOT`
@@ -416,7 +417,7 @@ def _capacity_view(tasks: list[TaskState], capacity: int,
     return CapacityView(
         # via dispatcher.status.occupies so the console never shows a
         # different capacity than the one the dispatcher enforces
-        active=sum(occupies(t.status) for t in tasks) + onboarding_running,
+        active=sum(occupies(t.status) for t in tasks) + held_units,
         capacity=capacity,
         slots_used=len(slots_held),
         max_slots=max_slots(capacity),
@@ -447,9 +448,8 @@ def build_board(tasks: list[TaskState], *, capacity: int,
                 events: list[dict], heartbeat: dict | None, now: datetime,
                 usage: UsageView,
                 queues: list[tuple[str, list[dict]]],
-                queue_stale: bool, claims_paused: bool,
-                triage_running: int,
-                claims_paused_by: str = "",
+                queue_stale: bool, paused_by: str | None,
+                held_units: int,
                 onboarding_running: int = 0,
                 undelivered: dict[tuple[str, int], int] | None = None,
                 wake_blocked: set[tuple[str, int]] | None = None,
@@ -466,18 +466,17 @@ def build_board(tasks: list[TaskState], *, capacity: int,
         tasks, capacity=capacity, models=models, events=events, queues=queues,
         undelivered=undelivered, wake_blocked=wake_blocked,
         admissions=admissions, ghosts=ghosts, pinned_tracks=pinned_tracks,
-        projects=projects, onboarding_running=onboarding_running + triage_running)
+        projects=projects, onboarding_running=onboarding_running,
+        held_units=held_units)
     forecast = next_claim(heartbeat, now=now, tasks=tasks,
                           capacity=max(0, capacity - onboarding_running), gate=usage.gate,
                           queues=queues,
-                          claims_paused=claims_paused,
-                          triage_running=triage_running,
+                          paused_by=paused_by,
+                          held_units=held_units,
                           projects=projects,
                           last_claimed=last_claimed,
                           max_open=max_open,
                           quarantined=quarantined or ())
-    if forecast.verdict == "claims-paused":
-        forecast.blocked_by = claims_paused_by
     return BoardView(
         columns=snapshot.columns, capacity=snapshot.capacity,
         median_cycle_seconds=snapshot.median_cycle_seconds,
@@ -920,7 +919,7 @@ Blocker = Literal["dispatcher-down", "claims-paused", "auth-dark",
 
 def local_blocker(heartbeat: dict | None, *, now: datetime,
                   tasks: list[TaskState], capacity: int, gate: GateView,
-                  claims_paused: bool, triage_running: int,
+                  claims_paused: bool, held_units: int,
                   projects: Mapping[str, Project],
                   max_open: int = sys.maxsize) -> Blocker | None:
     """The shared local claim gate, shared by the console forecast and
@@ -928,7 +927,7 @@ def local_blocker(heartbeat: dict | None, *, now: datetime,
     Order: heartbeat, triage hold, usage (unavailable = auth-dark, any other
     denial = budget-blocked), every project paused, no claim room."""
     return (_dispatch_blocker(heartbeat, now, gate, claims_paused)
-            or _room_blocker(tasks, capacity, triage_running, projects, max_open))
+            or _room_blocker(tasks, capacity, held_units, projects, max_open))
 
 
 def _dispatch_blocker(heartbeat: dict | None, now: datetime, gate: GateView,
@@ -943,12 +942,12 @@ def _dispatch_blocker(heartbeat: dict | None, now: datetime, gate: GateView,
     return None
 
 
-def _room_blocker(tasks: list[TaskState], capacity: int, triage_running: int,
+def _room_blocker(tasks: list[TaskState], capacity: int, held_units: int,
                   projects: Mapping[str, Project], max_open: int) -> Blocker | None:
     """Every project paused, or no claim room."""
     if projects and all(p.paused for p in projects.values()):
         return "projects-paused"
-    if claim_room(capacity, max_open, tasks, triage_running) <= 0:
+    if claim_room(capacity, max_open, tasks, held_units) <= 0:
         return "capacity-full"
     return None
 
@@ -1054,14 +1053,17 @@ def _next_claim_from_heads(heads: dict[str, tuple[str, int]], *,
                          next_issue=issue, next_repository=repository)
 
 
-def _early_verdict(blocker: Blocker | None, gate: GateView,
-                   eta: str) -> NextClaimView | None:
+def _early_verdict(blocker: Blocker | None, gate: GateView, eta: str,
+                   paused_by: str | None) -> NextClaimView | None:
     """The forecast when the shared gate alone decides it, else None."""
     if blocker is None:
         return None
     if blocker == "dispatcher-down":
         return NextClaimView(verdict="unknown", next_pass_eta="")
-    if blocker in ("claims-paused", "auth-dark"):
+    if blocker == "claims-paused":
+        return NextClaimView(verdict=blocker, next_pass_eta=eta,
+                             blocked_by=paused_by or "")
+    if blocker == "auth-dark":
         return NextClaimView(verdict=blocker, next_pass_eta=eta)
     if blocker == "budget-blocked":
         return NextClaimView(verdict="budget-blocked", next_pass_eta=eta,
@@ -1074,8 +1076,8 @@ def next_claim(heartbeat: dict | None, *, now: datetime,
                tasks: list[TaskState], capacity: int,
                gate: GateView,
                queues: list[tuple[str, list[dict]]],
-               claims_paused: bool = False,
-               triage_running: int = 0,
+               paused_by: str | None = None,
+               held_units: int = 0,
                projects: Mapping[str, Project],
                last_claimed: Mapping[str, str],
                max_open: int = sys.maxsize,
@@ -1087,7 +1089,9 @@ def next_claim(heartbeat: dict | None, *, now: datetime,
     from the same claims.pick_project the dispatcher uses, over box-wide free
     capacity. It is a PARTIAL mirror, deliberately: the gates it models are
     the ones readable from local state (heartbeat, usage, capacity,
-    max_active, paused projects, the triage pause, the cached rank rows).
+    max_active, paused projects, the pause, the cached rank rows).
+    `paused_by` says what pauses claims ("" when that isn't known), None when
+    nothing does.
 
     The usage gate here is the policy default model's verdict, while the
     dispatcher gates each candidate on its own spec model: a candidate a rule
@@ -1107,11 +1111,11 @@ def next_claim(heartbeat: dict | None, *, now: datetime,
         so the dispatcher's own pass may see a different head).
     """
     blocker = local_blocker(heartbeat, now=now, tasks=tasks, capacity=capacity,
-                            gate=gate, claims_paused=claims_paused,
-                            triage_running=triage_running, projects=projects,
+                            gate=gate, claims_paused=paused_by is not None,
+                            held_units=held_units, projects=projects,
                             max_open=max_open)
     eta = pass_clock(heartbeat, now).eta
-    early = _early_verdict(blocker, gate, eta)
+    early = _early_verdict(blocker, gate, eta, paused_by)
     if early:
         return early
     heads = _queue_heads(queues, tasks, quarantined)

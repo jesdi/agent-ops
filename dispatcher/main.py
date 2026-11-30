@@ -21,7 +21,7 @@ from dispatcher.config import (Config, Repository, apply_stored_models,
                                routed_providers)
 from dispatcher.usage import admits
 from dispatcher.usage_providers import ADAPTERS, fetch_all
-from dispatcher import (exam_runner, failures, github_app, host_auth, priority,
+from dispatcher import (exam_runner, failures, github_app, host_auth, jobs, priority,
                         sentry_intake, tmux_migration, triage, onboarding_sessions)
 from dispatcher.deps import Admit, Deps, _access, _now
 from dispatcher.github import GitHubClient
@@ -29,7 +29,7 @@ from dispatcher import migrate
 from dispatcher.models import Order
 from dispatcher.sessions import Sessions
 from dispatcher.state import TaskState, load_all
-from dispatcher.claims import box_free, requests_pending, sweeps_held
+from dispatcher.claims import box_free
 from telegram.notify import Notifier
 from dispatcher.drive import (_admission_candidates, _drive_task, _driven, _flush_finished,
                              _wake_reached, _woken)
@@ -95,16 +95,14 @@ def _run_pass(cfg: Config, deps: Deps, dry_run: bool = False,
     _begin_pass_auth(cfg, deps)
     _migrate_legacy_keys(cfg)
     _reconcile_wake_blocked(cfg)
-    triage_launched = not dry_run and _housekeep(cfg, deps, config_path)
-    # Evaluate triage.running() once — it is a real herdr subprocess. The two
-    # signals are distinct: eff is reduced while a triage sweep or Sentry intake
-    # runs (each holds a unit occupies() cannot see); claims are paused while a
-    # request waits or the triage sweep runs.
-    triage_running = triage_launched or triage.running()
-    occupied = (sweeps_held(cfg.state_dir, triage_running)
-                + onboarding_sessions.running(cfg.state_dir))
-    eff = replace(cfg, capacity=max(0, cfg.capacity - occupied))
-    claims_paused = triage_running or requests_pending(cfg.state_dir)
+    if not dry_run:
+        _housekeep(cfg, deps)
+    onboarding = onboarding_sessions.running(cfg.state_dir)
+    held = _launch_triage(cfg, deps, config_path, onboarding, dry_run)
+    # Two distinct signals: eff is reduced by the units the jobs hold, and
+    # claims are paused while a request waits or the triage sweep runs.
+    eff = replace(cfg, capacity=max(0, cfg.capacity - held.units - onboarding))
+    claims_paused = bool(jobs.pauses(cfg.state_dir, held.triage))
     _handle_telegram(cfg, deps, dry_run)
     usages = fetch_all(cfg)
     now = datetime.now(timezone.utc)
@@ -138,7 +136,7 @@ def _launch_requested(cfg: Config, eff: Config, deps: Deps, admit: Admit,
     """Launch the Sentry intake, then onboarding inspections; `eff` less the
     units they took, so nothing later in the pass gets them."""
     def free() -> int:
-        return box_free(eff.capacity, load_all(cfg.state_dir), triage_running=0)
+        return box_free(eff.capacity, load_all(cfg.state_dir), held_units=0)
 
     launched = sentry_intake.tick(cfg, deps, lambda m: admit(m).admitted,
                                   config_path, free())
@@ -156,16 +154,24 @@ def _launch_exams(cfg: Config, config_path: str, dry_run: bool) -> None:
         print(f"exam runner launch failed: {exc}", file=sys.stderr)
 
 
-def _housekeep(cfg: Config, deps: Deps, config_path: str) -> bool:
-    """A real pass's upkeep before any work: tokens, intents, snapshots,
-    onboarding sessions, and the triage sweep on what they leave. True when
-    that sweep was launched."""
+def _launch_triage(cfg: Config, deps: Deps, config_path: str, onboarding: int,
+                   dry_run: bool) -> jobs.Held:
+    """Launch a requested triage sweep on what tasks, the Sentry intake and
+    onboarding leave. The jobs that run after it, each looked up once: a
+    launch counts without asking herdr, which may not show it yet."""
+    held = jobs.held(cfg.state_dir, triage_running=False)
+    free = box_free(cfg.capacity, load_all(cfg.state_dir), held.units + onboarding)
+    launched = not dry_run and triage.tick(cfg, deps, config_path, free)
+    return replace(held, triage=bool(launched) or triage.running())
+
+
+def _housekeep(cfg: Config, deps: Deps) -> None:
+    """A real pass's upkeep before any work: tokens, intents, snapshots and
+    onboarding sessions."""
     _sync_task_tokens(cfg, deps)
     _apply_intents(cfg, deps)
     _prune_snapshots(cfg)
     onboarding_sessions.reconcile(cfg.state_dir)
-    reserved = onboarding_sessions.running(cfg.state_dir)
-    return triage.tick(replace(cfg, capacity=max(0, cfg.capacity - reserved)), deps, config_path)
 
 
 def _drive_in_progress(cfg: Config, deps: Deps, admit: Admit, order: Order,
@@ -295,7 +301,7 @@ def main() -> None:
     _run_mode(args, boot, cfg, deps)
 
 
-def _run_sweep_mode(args: argparse.Namespace, cfg: Config, deps: Deps) -> bool:
+def _run_job_mode(args: argparse.Namespace, cfg: Config, deps: Deps) -> bool:
     """Queue or run the triage sweep or the Sentry intake; False when `args`
     ask for neither."""
     if args.triage:
@@ -314,7 +320,7 @@ def _run_sweep_mode(args: argparse.Namespace, cfg: Config, deps: Deps) -> bool:
 def _run_mode(args: argparse.Namespace, boot: Config, cfg: Config, deps: Deps) -> None:
     if args.digest:
         send_digest(cfg, deps)
-    elif _run_sweep_mode(args, cfg, deps):
+    elif _run_job_mode(args, cfg, deps):
         return
     elif args.migrate_tmux:
         _migrate_tmux(cfg)

@@ -553,14 +553,13 @@ def test_triage_state_degrades_to_false(monkeypatch, src):
     def boom(*_a, **_kw):
         raise RuntimeError("simulated triage read failure")
 
-    monkeypatch.setattr(triage_mod, "pending", boom)
     monkeypatch.setattr(triage_mod, "running", boom)
 
     assert src.triage_state() == (False, False)
 
 
 def test_triage_state_probes_tmux_once(monkeypatch, src):
-    """triage.pending() calls running() internally; composing the two signals
+    """Composing the two signals
     from one probe is the whole point (cf. dispatcher run_pass)."""
     import dispatcher.triage as triage_mod
     calls = []
@@ -586,29 +585,27 @@ def test_triage_state_running_pauses_claims_too(monkeypatch, src):
 
 # --- triage probe cache -----------------------------------------------------
 
-def test_triage_state_unreadable_request_file_keeps_the_probed_value(tmp_path, monkeypatch):
-    """A request-file read error must not hide a running probe nor invent a pause."""
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"requested_at": "x"}'])
+def test_an_unreadable_request_pauses_claims_and_names_its_job(
+        tmp_path, monkeypatch, src, text):
+    """As in the dispatcher, which pauses until a tick expires it."""
     import dispatcher.triage as triage_mod
-
-    def boom(*_a, **_kw):
-        raise OSError("simulated unreadable request file")
-
-    monkeypatch.setattr(triage_mod, "load_request", boom)
-    for probed in (True, False):
-        monkeypatch.setattr(triage_mod, "running", lambda probed=probed: probed)
-        _, src = make_sources(tmp_path)
-        assert src.triage_state() == (probed, probed)
-
-
-def test_claims_paused_by_is_empty_when_a_request_cannot_be_read(monkeypatch, src):
-    import dispatcher.triage as triage_mod
-
-    def boom(*_a, **_kw):
-        raise OSError("simulated unreadable request file")
-
     monkeypatch.setattr(triage_mod, "running", lambda: False)
-    monkeypatch.setattr(triage_mod, "load_request", boom)
-    assert src.claims_paused_by() == ""
+    (tmp_path / "sentry-request.json").write_text(text)
+    assert src.triage_state() == (True, 0)
+    assert src.claims_paused_by() == "Sentry intake pending"
+
+
+def test_a_failing_intake_probe_keeps_the_triage_one(monkeypatch, src):
+    import dispatcher.jobs as jobs_mod
+    import dispatcher.triage as triage_mod
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("simulated probe failure")
+
+    monkeypatch.setattr(triage_mod, "running", lambda: True)
+    monkeypatch.setattr(jobs_mod, "held", boom)
+    assert src.triage_state() == (True, 1)
 
 
 def _triage_sources(tmp_path, monkeypatch, probe):
@@ -721,7 +718,7 @@ def test_triage_state_removed_request_file_clears_pause_without_a_probe(
     src, clock, calls, _ = _triage_sources(
         tmp_path, monkeypatch, lambda n: False)
     assert src.triage_state() == (True, False)
-    triage_mod.clear_request(tmp_path)
+    triage_mod.REQUEST.clear(tmp_path)
     clock.t += 1
     assert src.triage_state() == (False, False)
     assert len(calls) == 1
@@ -735,25 +732,6 @@ def test_triage_state_cached_running_true_still_pauses_claims(
     clock.t += 1
     assert src.triage_state() == (True, True)
     assert len(calls) == 1
-
-
-def test_triage_state_reads_request_file_on_every_call_when_running(
-        tmp_path, monkeypatch):
-    import dispatcher.triage as triage_mod
-    src, clock, calls, _ = _triage_sources(
-        tmp_path, monkeypatch, lambda n: True)
-    reads = []
-
-    def load_request(state_dir):
-        reads.append(state_dir)
-        return None
-
-    monkeypatch.setattr(triage_mod, "load_request", load_request)
-    assert src.triage_state() == (True, True)
-    clock.t += 1
-    assert src.triage_state() == (True, True)
-    assert len(calls) == 1
-    assert reads == [tmp_path, tmp_path]
 
 
 def test_triage_state_cache_follows_the_injected_clock(tmp_path, monkeypatch):
