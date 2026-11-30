@@ -35,7 +35,7 @@ def entry(provider, model, effort=""):
 
 SONNET = entry("anthropic", "claude-sonnet-5")
 # BLOCK as the console sends it: structured entries, every key present.
-BODY = {"triage": [SONNET], "untracked": "fast", "pinned": [], "review_second": None,
+BODY = {"triage": [SONNET], "reproduce": [], "untracked": "fast", "pinned": [], "review_second": None,
         "tracks": {"fast": {"when": "Small work.", "plan_review": True,
                             "spec": [entry("anthropic", "claude-sonnet-5", "low")],
                             "plan": [SONNET],

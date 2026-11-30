@@ -22,7 +22,8 @@ TRACK_LABEL_PREFIX = "track:"
 _POLICY_STAGES = {"queued": "spec",
                   "address-review": "implement"}
 _OLD_KEYS = ("default", "rules")
-_TOP_KEYS = frozenset({"triage", "untracked", "tracks", "review_second", "pinned"})
+_TOP_KEYS = frozenset({"triage", "reproduce", "untracked", "tracks", "review_second",
+                       "pinned"})
 
 
 def split_model_id(model_id: str) -> tuple[str, str]:
@@ -197,12 +198,16 @@ class ModelPolicy:
     review_second: Entry | None = None  # the Codex a Claude review/implement session may run
     pinned: tuple[str, ...] = ()  # tracks whose entries the priority mode never reorders
 
+    reproduce: tuple[Entry, ...] = ()  # () = not written: reproduce runs the triage list
+
+    def reproduce_entries(self) -> tuple[Entry, ...]:
+        return self.reproduce or self.triage
+
+    def stage_entries(self) -> list[Entry]:
+        return [e for t in self.tracks.values() for s in STAGES for e in t.stages[s]]
+
     def entries(self) -> list[Entry]:
-        out = list(self.triage)
-        for track in self.tracks.values():
-            for stage in STAGES:
-                out.extend(track.stages[stage])
-        return out
+        return [*self.triage, *self.reproduce, *self.stage_entries()]
 
     def model_ids(self) -> list[str]:
         """Every model id this policy can launch, deduplicated, order kept."""
@@ -299,14 +304,14 @@ def _check_top_keys(raw: object) -> None:
         raise ValueError(f"models: must be a mapping, got {raw!r}")
     if not raw:
         raise ValueError("models: must not be empty")
-    old = [k for k in _OLD_KEYS if k in raw]
+    old = [*filter(raw.__contains__, _OLD_KEYS)]
     if old:
         raise ValueError(f"models: {old} are gone; write tracks:, untracked: "
                          f"and triage: (see targets.example.yaml)")
     unknown = set(raw) - _TOP_KEYS
     if unknown:
         raise ValueError(f"models: unknown key(s) {sorted(unknown)}; expected "
-                         f"tracks:, untracked:, triage:")
+                         f"{sorted(_TOP_KEYS)}")
 
 
 def parse_block(raw: object) -> ModelPolicy:
@@ -324,7 +329,9 @@ def parse_block(raw: object) -> ModelPolicy:
                          f"{sorted(tracks)}, got {untracked!r}")
     return ModelPolicy(triage=_triage(raw), untracked=untracked, tracks=tracks,
                        review_second=_review_second(raw.get("review_second")),
-                       pinned=_pinned(raw.get("pinned"), tracks))
+                       pinned=_pinned(raw.get("pinned"), tracks),
+                       reproduce=(_entries(raw["reproduce"], "reproduce:")
+                                  if "reproduce" in raw else ()))
 
 
 def tracks_text(policy: ModelPolicy) -> str:
@@ -366,14 +373,17 @@ def candidates(policy: ModelPolicy, track: str, stage: str,
     arranges it (`tuple`: as written; a pinned track is always as written).
     Review prefers a provider other than the one that ran implement: its
     entries move to the back, order otherwise kept, so a track whose every
-    entry shares one provider is unchanged (preference, not a rule)."""
+    entry shares one provider is unchanged (preference, not a rule).
+    `reproduce` runs before a track is chosen: its list is the policy's own,
+    whatever `track` says."""
+    if stage == "reproduce":
+        return order(policy.reproduce_entries())
     if track in policy.pinned:
         order = tuple   # a pinned track keeps its written order, whatever the mode
     entries = order(policy.tracks[track].stages.get(policy_stage(stage), ()))
-    if not avoid_provider:
-        return entries
-    return (tuple(e for e in entries if e.provider != avoid_provider)
-            + tuple(e for e in entries if e.provider == avoid_provider))
+    # Stable sort: only the avoided provider's entries move, to the back.
+    # No entry's provider is "", so nothing moves when there is none to avoid.
+    return tuple(sorted(entries, key=lambda e: e.provider == avoid_provider))
 
 
 def resolve(policy: ModelPolicy, track: str, stage: str, admitted: Admitted,

@@ -26,12 +26,20 @@ class Board:
 
 
 @dataclass(frozen=True)
+class Sentry:
+    """A project's `sentry:` block: what the intake reads from Sentry."""
+    org: str
+    projects: dict[str, str]  # Sentry project slug -> name of one of the project's repositories
+
+
+@dataclass(frozen=True)
 class Project:
     name: str  # slug [a-z0-9-], unique on the box
     board: Board
     paused: bool = False  # True = no new claims; work already claimed carries on
     max_active: int | None = None  # None = uncapped; else 1 <= n <= capacity, validated at load
     models: ModelPolicy | None = None  # None = inherit the global policy
+    sentry: Sentry | None = None  # None = never read from Sentry
 
 
 @dataclass(frozen=True)
@@ -192,6 +200,7 @@ def _repositories(raw: dict, capacity: int, state_dir: str) -> list[Repository]:
                          "(see targets.example.yaml)")
     repositories = [r for p in raw.get("projects") or [] for r in _project(p, capacity)]
     _check_unique(repositories)
+    _check_sentry_unique(by_project(repositories))
     for r in repositories:
         _check_paths(r, state_dir)
     return repositories
@@ -199,21 +208,74 @@ def _repositories(raw: dict, capacity: int, state_dir: str) -> list[Repository]:
 
 def _project(raw: dict, capacity: int) -> list[Repository]:
     fields = dict(raw)
-    name = fields.get("name")
-    if not isinstance(name, str) or not _SLUG.fullmatch(name):
-        raise ValueError(f"project {name!r}: name must be a slug of a-z, 0-9 and -")
-    owner = f"project {name!r}"
+    owner = _project_owner(fields.get("name"))
     repositories = fields.pop("repositories", None)
     if not repositories:
         raise ValueError(f"{owner}: repositories must list at least one repository")
     if not isinstance(fields.setdefault("paused", False), bool):
         raise ValueError(f"{owner}: paused must be true or false, got {fields['paused']!r}")
     _check_max_active(owner, fields.get("max_active"), capacity)
-    if "models" in fields:
-        fields["models"] = parse_policy(fields["models"])
+    _parse_blocks(owner, fields, repositories)
     fields["board"] = _build(Board, f"{owner} board", dict(fields.get("board") or {}))
     project = _build(Project, owner, fields)
     return [_repository(r, project) for r in repositories]
+
+
+_SENTRY_SLUG = re.compile(r"[a-z0-9_-]+")
+
+
+def _sentry(owner: str, raw: object, repositories: set) -> Sentry:
+    owner = f"{owner} sentry"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{owner}: must be a mapping with org: and projects:, got {raw!r}")
+    sentry = _build(Sentry, owner, raw)
+    _check_sentry_slug(owner, "org", sentry.org)
+    _check_sentry_map(owner, sentry.projects, repositories)
+    return sentry
+
+
+def _check_sentry_map(owner: str, projects: object, repositories: set) -> None:
+    if not isinstance(projects, dict) or not projects:
+        raise ValueError(f"{owner}: projects must be a non-empty mapping of Sentry "
+                         f"project slug to repository name, got {projects!r}")
+    for slug, repository in projects.items():
+        _check_sentry_slug(owner, "project slug", slug)
+        if repository not in repositories:
+            raise ValueError(f"{owner}: {slug!r} maps to {repository!r}, "
+                             "which is not one of the project's repositories")
+
+
+def _check_sentry_slug(owner: str, what: str, value: object) -> None:
+    if not isinstance(value, str) or not _SENTRY_SLUG.fullmatch(value):
+        raise ValueError(f"{owner}: {what} must be a slug of a-z, 0-9, _ and -, got {value!r}")
+
+
+def _check_sentry_unique(projects: dict[str, list[Repository]]) -> None:
+    """One Sentry project feeds one project: two would file its issues twice."""
+    seen: dict[tuple[str, str], str] = {}
+    for name, repositories in projects.items():
+        sentry = repositories[0].project.sentry
+        for slug in sentry.projects if sentry else ():
+            other = seen.setdefault((sentry.org, slug), name)
+            if other != name:
+                raise ValueError(f"sentry: {sentry.org}/{slug} is mapped by both "
+                                 f"project {other!r} and project {name!r}")
+
+
+def _project_owner(name: object) -> str:
+    """How errors name the project, once its name is a valid slug."""
+    if not isinstance(name, str) or not _SLUG.fullmatch(name):
+        raise ValueError(f"project {name!r}: name must be a slug of a-z, 0-9 and -")
+    return f"project {name!r}"
+
+
+def _parse_blocks(owner: str, fields: dict, repositories: list[dict]) -> None:
+    """The project's optional nested blocks, parsed in place."""
+    if "models" in fields:
+        fields["models"] = parse_policy(fields["models"])
+    if "sentry" in fields:
+        fields["sentry"] = _sentry(owner, fields["sentry"],
+                                   {r.get("name") for r in repositories})
 
 
 def _check_max_active(owner: str, max_active: object, capacity: int) -> None:
@@ -400,14 +462,20 @@ def stranded(cfg: Config, repository: Repository | None, task: TaskState, stage:
 
 
 def routed_providers(cfg: Config) -> frozenset[str]:
-    """Every provider some routed list names: the global triage list and the
-    stage lists of every track, of the global policy and of every project's
-    own. The priority mode may name one of these. Not routed: `review_second`,
-    and a project policy's own triage list (the sweep runs `cfg.models.triage`)."""
-    policies = [cfg.models, *(p.models for p in cfg.projects if p.models is not None)]
-    staged = (e for p in policies for t in p.tracks.values()
-              for entries in t.stages.values() for e in entries)
-    return frozenset(e.provider for e in (*cfg.models.triage, *staged))
+    """Every provider some routed list names: the global triage list, and the
+    reproduce list and the stage lists of every track, of the global policy and
+    of every project's own. The priority mode may name one of these. Not routed:
+    `review_second`, and a project policy's own triage list where it has its own
+    reproduce list (the sweep runs `cfg.models.triage`)."""
+    routed = [*cfg.models.triage]
+    for p in _policies(cfg):
+        routed += [*p.reproduce_entries(), *p.stage_entries()]
+    return frozenset(e.provider for e in routed)
+
+
+def _policies(cfg: Config) -> list[ModelPolicy]:
+    """The global policy and every project's own."""
+    return [cfg.models, *(p.models for p in cfg.projects if p.models is not None)]
 
 
 def referenced_providers(cfg: Config) -> frozenset[str]:
@@ -417,7 +485,7 @@ def referenced_providers(cfg: Config) -> frozenset[str]:
     adapter reads); one you route to without an adapter shows as
     unavailable (and main() warns once at startup). A policy's review_second counts too: the
     gate that grants it needs its provider's usage."""
-    policies = [cfg.models, *(p.models for p in cfg.projects if p.models is not None)]
+    policies = _policies(cfg)
     ids = [*(m for p in policies for m in p.model_ids()),
            *(p.review_second.model_id for p in policies if p.review_second)]
     return frozenset(m.partition("/")[0] for m in ids)

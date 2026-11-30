@@ -1464,6 +1464,8 @@ export interface components {
         ModelsSetting: {
             /** Pinned */
             pinned: string[];
+            /** Reproduce */
+            reproduce: components["schemas"]["EntrySetting"][];
             review_second: components["schemas"]["EntrySetting"] | null;
             /** Tracks */
             tracks: {

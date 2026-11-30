@@ -585,9 +585,13 @@ TRIAGE, STAGE = (("triage: [anthropic/m]", "triage: [openai/m]"),
     ("global", TRIAGE, {"anthropic", "openai"}),
     ("global", STAGE, {"anthropic", "openai"}),
     ("repository", STAGE, {"anthropic", "openai"}),
-    # the sweep routes only the global triage list: a repository's is never run
-    ("repository", TRIAGE, {"anthropic"}),
-], ids=["global-triage", "global-stage", "repository-stage", "repository-triage"])
+    # the sweep never runs a repository's triage list, but without a
+    # reproduce list of its own the reproduce stage does
+    ("repository", TRIAGE, {"anthropic", "openai"}),
+    ("repository", ("triage: [anthropic/m]",
+                    "triage: [openai/m]\n  reproduce: [anthropic/m]"), {"anthropic"}),
+], ids=["global-triage", "global-stage", "repository-stage", "repository-triage",
+        "repository-triage-unrouted"])
 def test_routed_providers_are_the_global_triage_and_every_policys_stage_lists(
         tmp_path, where, swap, routed):
     from dispatcher.config import routed_providers
@@ -740,3 +744,11 @@ def test_the_box_defaults_are_named_once(monkeypatch, tmp_path):
     assert config.REPOS_ROOT == "~/repos"
     from web import auth
     assert auth.HEADER == config.LOGIN_HEADER == "Tailscale-User-Login"
+
+
+@pytest.mark.parametrize("projects", [None, {}, ["web"], "web"])
+def test_a_sentry_block_needs_a_non_empty_projects_map(projects):
+    from dispatcher.config import _sentry
+    raw = {"org": "o"} if projects is None else {"org": "o", "projects": projects}
+    with pytest.raises(ValueError, match="projects"):
+        _sentry("project 'p'", raw, {"web"})
