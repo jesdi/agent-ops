@@ -56,6 +56,12 @@ class Store:
         entry = self._backlog().get(f"{org}/{issue_id}")
         return datetime.fromisoformat(entry["inbox_added"]) if entry else None
 
+    def backlog(self, org: str, project: str) -> dict[str, datetime]:
+        """`project`'s waiting issues: id -> when it entered Sentry's inbox."""
+        return {key.partition("/")[2]: datetime.fromisoformat(entry["inbox_added"])
+                for key, entry in self._backlog().items()
+                if key.startswith(f"{org}/") and entry["slug"] == project}
+
     def drop_backlog(self, org: str, issue_id: str) -> None:
         backlog = self._backlog()
         if backlog.pop(f"{org}/{issue_id}", None) is not None:

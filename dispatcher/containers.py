@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from dispatcher.models import Entry, bare_model_id
-from dispatcher.runtimes import Runtime, runtime_for
+from dispatcher.runtimes import CLAUDE, Runtime, claude_intake_args, runtime_for
 from dispatcher.state import read_regular
 
 
@@ -80,11 +80,11 @@ def _host_binary(runtime: Runtime) -> list[str]:
     return ["-v", f"{root}:{runtime.package}:ro"]
 
 
-def _runtime_args(runtime: Runtime) -> list[str]:
+def _runtime_args(runtime: Runtime, state_dir: str = "") -> list[str]:
     """The runtime's container flags: its home (mounted and pointed at), its
     env, and its host binary. Every container that runs a CLI takes these."""
     return ["-e", f"{runtime.home_var}={runtime.mount}",
-            "-v", f"{_state_dir()}/{runtime.home}:{runtime.mount}",
+            "-v", f"{state_dir or _state_dir()}/{runtime.home}:{runtime.mount}",
             *(a for e in runtime.env for a in ("-e", e)),
             *_host_binary(runtime)]
 
@@ -216,6 +216,31 @@ def exam_cmd(name: str, job: str, records: str, skill: str, memory: str, cpus: s
         *(["-v", f"{records}:{records}:ro"] if records else []),
         "-v", f"{skill}:/skill:ro",
         image(), "bash", "-c", line,
+    ]
+
+
+INTAKE_MOUNT = "/intake"
+
+
+def intake_cmd(name: str, run_dir: str, state_dir: str, memory: str, cpus: str,
+               model: str, effort: str = "", *, mcp_server: str) -> list[str]:
+    """Headless Sentry intake session (Claude only): no clone, no gh config, no
+    shell tool. Besides the runtime's own mounts it sees `run_dir` alone, with
+    the prompt (read on stdin), the prefetch, the MCP config and the verdict
+    file. SENTRY_AUTH_TOKEN is a bare name: its value comes from the env of the
+    podman process and is never in argv."""
+    claude = claude_intake_args(bare_model_id(model), effort,
+                                f"{INTAKE_MOUNT}/mcp.json", mcp_server)
+    return [
+        *_wrapper(),
+        "podman", "run", "--rm", "--init", "--name", name,
+        "--memory", memory, "--cpus", cpus,
+        "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+        *_runtime_args(CLAUDE, state_dir),
+        "-e", "SENTRY_AUTH_TOKEN",
+        "-v", f"{run_dir}:{INTAKE_MOUNT}", "-w", INTAKE_MOUNT,
+        image(), "bash", "-c",
+        f"{shlex.join(claude)} < {INTAKE_MOUNT}/prompt.md",
     ]
 
 

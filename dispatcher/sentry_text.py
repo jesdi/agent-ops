@@ -92,6 +92,11 @@ def _block(data: str) -> str:
     return block if excess <= 0 else _block(_clip(data, len(data.encode()) - excess))
 
 
+def quoted(issue: dict, event: dict) -> str:
+    """Every Sentry string about an issue, in the one untrusted block."""
+    return f"{HEADING}\n\n{_block(_data(issue, event))}"
+
+
 def issue_body(org: str, issue_id: str, issue: dict, event: dict) -> str:
-    return (f"Filed from Sentry.\n\n{facts(issue)}\n\n{HEADING}\n\n"
-            f"{_block(_data(issue, event))}\n\n{marker(org, issue_id)}\n")
+    return (f"Filed from Sentry.\n\n{facts(issue)}\n\n{quoted(issue, event)}"
+            f"\n\n{marker(org, issue_id)}\n")

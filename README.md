@@ -189,6 +189,23 @@ gh label create human-required --repo OWNER/REPO \
   --description "Needs heavy human interaction; not agent-ready" --force
 ```
 
+### Sentry intake
+
+`dispatcher.sentry_intake.run` judges the for-review issues of every project
+with a `sentry:` block in a headless Claude session, files or archives them,
+and sends one Telegram report per project. What a deployment provides:
+
+- **Session image:** Node >= 22.15 and `@sentry/mcp-server` 0.51.0, installed so
+  that `sentry-mcp` is on `PATH`. Nothing is downloaded at run time.
+- **Secrets**, as `.cred` files like the App's: `SENTRY_READ_TOKEN` (`org:read
+  project:read event:read`) and `SENTRY_WRITE_TOKEN` (`event:write`, never given
+  to the session), from two Sentry internal integrations, plus the GitHub App
+  and Telegram secrets. The App must reach every mapped repository.
+- **Models:** only the Anthropic entries of the global `models.triage`.
+
+Each session's files stay in `<state_dir>/sentry-runs/`; the intake's records
+are in `<state_dir>/sentry/`.
+
 ## Two ways to drive it from your phone
 
 **Web console** (`web/` + `frontend/`) — the board view above, plus per-task

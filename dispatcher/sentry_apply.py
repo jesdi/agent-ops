@@ -308,7 +308,7 @@ def _finish(job: _Job) -> None:
         job.save()
 
 
-def _why(error: Exception) -> str:
+def why(error: Exception) -> str:
     """A failure as the report may show it: a subprocess error prints its argv,
     which carries the whole issue body."""
     if isinstance(error, subprocess.SubprocessError):
@@ -323,7 +323,7 @@ def _complete(job: _Job, report: Report) -> None:
         _finish(job)
     except Exception as e:  # one issue never stops the others
         log.warning("sentry %s/%s left pending", job.run.org, job.issue_id, exc_info=True)
-        report.pending.append(f"{pending['short']}: {_why(e)}")
+        report.pending.append(f"{pending['short']}: {why(e)}")
     else:
         job.record["pending"] = None
         job.save()
@@ -379,7 +379,7 @@ def apply(run: Run, verdict_file: Path, sentry, github, store) -> Report:
                 _start(job, verdict, report)
         except Exception as e:
             log.warning("sentry %s/%s not applied", run.org, issue_id, exc_info=True)
-            report.pending.append(f"{issue_id}: {_why(e)}")
+            report.pending.append(f"{issue_id}: {why(e)}")
     return report
 
 
@@ -392,5 +392,5 @@ def resume(run: Run, sentry, github, store) -> Report:
             _resume_one(job, report)
         except Exception as e:
             log.warning("sentry %s/%s not resumed", run.org, issue_id, exc_info=True)
-            report.pending.append(f"{job.pending['short']}: {_why(e)}")
+            report.pending.append(f"{job.pending['short']}: {why(e)}")
     return report
