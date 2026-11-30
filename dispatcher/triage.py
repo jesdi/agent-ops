@@ -76,14 +76,11 @@ def enqueue(state_dir: str | Path) -> bool:
 
 
 def load_cursors(state_dir: str | Path) -> dict[str, str]:
-    p = Path(state_dir) / CURSORS_FILE
-    if not p.exists():
-        return {}
     try:
-        raw = {str(k): str(v) for k, v in json.loads(p.read_text()).items()}
-    except (json.JSONDecodeError, AttributeError, TypeError):
+        raw = json.loads((Path(state_dir) / CURSORS_FILE).read_text())
+        normalized = {k: _normalize_cursor(str(v)) for k, v in raw.items()}
+    except (FileNotFoundError, json.JSONDecodeError, AttributeError):
         return {}
-    normalized = {k: _normalize_cursor(v) for k, v in raw.items()}
     return {k: v for k, v in normalized.items() if v is not None}
 
 
@@ -159,6 +156,11 @@ def _session(cfg: Config, repo: str, blob: dict, started_date: str,
     except subprocess.TimeoutExpired:
         raise SweepError(f"session timed out after "
                          f"{runners.SESSION_TIMEOUT_SECONDS // 60} min")
+    return _read_decisions(decisions_path, proc)
+
+
+def _read_decisions(decisions_path: Path, proc) -> dict:
+    """What the session `proc` wrote; SweepError when that isn't usable."""
     if not decisions_path.exists():
         stderr_tail = (proc.stderr or "")[-300:].strip()
         raise SweepError(
@@ -204,11 +206,38 @@ def _board(cfg: Config, repo: str, lines: list[str], run):
     return brd
 
 
+def _triage_repo(cfg: Config, deps, repo: str, cursor: str, started: str,
+                 entry: Entry, lines: list[str], run) -> bool:
+    """Triage what changed in `repo` since `cursor` and add its report lines.
+    False holds the cursor."""
+    brd = _board(cfg, repo, lines, run)
+    blob = triage_prefetch.prefetch(repo, cursor, run=run)
+    if brd is not None:
+        triage_prefetch.add_board(blob, brd, run=run)
+    if not blob["issues"]:
+        lines.append(f"{repo}: nothing new")
+        return True
+    decisions = _run_session(cfg, repo, blob, started[:10], entry, run=run,
+                             app=deps.app)
+    inventory = frozenset(l["name"] for l in blob["labels"])
+    result = triage_apply.apply(repo, decisions, inventory, run=run, board=brd)
+    lines.extend(_summary(repo, result))
+    # apply() no longer raises on a failed write, so a repo whose every
+    # write GitHub refused (expired token, rate limit) would otherwise
+    # advance its cursor and never see this window again. Nothing
+    # written + at least one gh failure = retry tomorrow. Partial
+    # success still advances: re-running would duplicate what landed.
+    if result.write_failures and result.nothing_written():
+        lines.append("  cursor held — every write failed; "
+                     "this window is retried tomorrow")
+        return False
+    return True
+
+
 def run_sweep(cfg: Config, deps, run=subprocess.run) -> None:
     REQUEST.clear(cfg.state_dir)
     task_tokens.prune_triage(cfg.state_dir)
     started = _cursor_now()  # the value every advanced cursor is set to
-    started_date = started[:10]
     usages = fetch_all(cfg)
     now = datetime.now(timezone.utc)
     admitted = lambda m: admits(usages, m, now, cfg.pace).admitted  # noqa: E731
@@ -229,30 +258,8 @@ def run_sweep(cfg: Config, deps, run=subprocess.run) -> None:
             lines.append(f"{repo}: cursor seeded, nothing triaged")
             continue
         try:
-            brd = _board(cfg, repo, lines, run)
-            blob = triage_prefetch.prefetch(repo, cursor, run=run)
-            if brd is not None:
-                triage_prefetch.add_board(blob, brd, run=run)
-            if not blob["issues"]:
+            if _triage_repo(cfg, deps, repo, cursor, started, entry, lines, run):
                 cursors[repo] = started
-                lines.append(f"{repo}: nothing new")
-                continue
-            decisions = _run_session(cfg, repo, blob, started_date, entry, run=run,
-                                     app=deps.app)
-            inventory = frozenset(l["name"] for l in blob["labels"])
-            result = triage_apply.apply(repo, decisions, inventory, run=run,
-                                        board=brd)
-            lines.extend(_summary(repo, result))
-            # apply() no longer raises on a failed write, so a repo whose every
-            # write GitHub refused (expired token, rate limit) would otherwise
-            # advance its cursor and never see this window again. Nothing
-            # written + at least one gh failure = retry tomorrow. Partial
-            # success still advances: re-running would duplicate what landed.
-            if result.write_failures and result.nothing_written():
-                lines.append("  cursor held — every write failed; "
-                             "this window is retried tomorrow")
-                continue
-            cursors[repo] = started
         except Exception as e:  # noqa: BLE001 — isolate repos from each other
             lines.append(f"{repo}: FAILED — {e}")
     save_cursors(cfg.state_dir, cursors)

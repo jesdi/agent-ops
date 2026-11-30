@@ -1056,20 +1056,15 @@ def _next_claim_from_heads(heads: dict[str, tuple[str, int]], *,
 def _early_verdict(blocker: Blocker | None, gate: GateView, eta: str,
                    paused_by: str | None) -> NextClaimView | None:
     """The forecast when the shared gate alone decides it, else None."""
-    if blocker is None:
-        return None
     if blocker == "dispatcher-down":
         return NextClaimView(verdict="unknown", next_pass_eta="")
-    if blocker == "claims-paused":
-        return NextClaimView(verdict=blocker, next_pass_eta=eta,
-                             blocked_by=paused_by or "")
-    if blocker == "auth-dark":
-        return NextClaimView(verdict=blocker, next_pass_eta=eta)
-    if blocker == "budget-blocked":
-        return NextClaimView(verdict="budget-blocked", next_pass_eta=eta,
-                             minutes_to_reset=gate.minutes_to_reset,
-                             blocked_by=gate.note)
-    return None
+    causes = {"claims-paused": paused_by or "", "auth-dark": "",
+              "budget-blocked": gate.note}
+    if blocker not in causes:
+        return None
+    return NextClaimView(
+        verdict=blocker, next_pass_eta=eta, blocked_by=causes[blocker],
+        minutes_to_reset=gate.minutes_to_reset if blocker == "budget-blocked" else 0)
 
 
 def next_claim(heartbeat: dict | None, *, now: datetime,
