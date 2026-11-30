@@ -1,17 +1,44 @@
 """The Sentry intake's records under <state_dir>/sentry/.
 
-issues/<org>-<id>.json is {filed, pending}: what prevents a second filing and
-what lets a stopped run be finished. `filed` is never cleared. backlog.json
-holds the issues still waiting for a completed verdict. The intake's run lock
-keeps writers single."""
+issues/<org>-<id>.json is a `Record`: what prevents a second filing and what
+lets a stopped run be finished. backlog.json holds the issues still waiting for
+a completed verdict. The intake's run lock keeps writers single."""
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Literal
 
 from dispatcher.state import write_json_atomic
+
+
+@dataclass
+class Pending:
+    """One attempt at a verdict, saved before its first write."""
+    attempt: str                # the id its GitHub comment and Sentry note carry
+    project: str                # the Sentry project slug
+    repo: str                   # `owner/name` of `created` and `duplicate_of`
+    short: str
+    verdict: str                # a key of sentry_apply.STEPS; a downgrade changes it
+    reason: str
+    entered: list               # the issue's review entry when judged
+    escalating: bool            # it was already escalating then
+    duplicate_of: int | None = None
+    downgraded: bool = False    # `duplicate_of` was no open issue
+    created: int | None = None  # a create not confirmed yet
+    # What the GitHub step did; "" until it is done, and always for `ignore`.
+    outcome: Literal["", "filed", "already filed", "duplicate"] = ""
+    closed: bool = False        # the issue already filed was closed
+    done: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Record:
+    filed: int | None = None    # never cleared
+    filed_repo: str = ""        # `owner/name` of `filed`, whatever is mapped now
+    pending: Pending | None = None
 
 
 def _load(path: Path) -> dict:
@@ -30,17 +57,23 @@ class Store:
     def _record_path(self, org: str, issue_id: str) -> Path:
         return self._dir / "issues" / f"{org}-{issue_id}.json"
 
-    def record(self, org: str, issue_id: str) -> dict:
-        return {"filed": None, "pending": None, **_load(self._record_path(org, issue_id))}
+    def record(self, org: str, issue_id: str) -> Record:
+        record = Record(**_load(self._record_path(org, issue_id)))
+        if record.pending:
+            record.pending = Pending(**record.pending)
+        return record
 
-    def save(self, org: str, issue_id: str, record: dict) -> None:
-        write_json_atomic(self._record_path(org, issue_id), record)
+    def save(self, org: str, issue_id: str, record: Record) -> None:
+        write_json_atomic(self._record_path(org, issue_id), asdict(record))
 
     def pending(self, org: str, project: str) -> Iterator[str]:
         """The ids of `project`'s issues with an unfinished verdict."""
         for path in sorted((self._dir / "issues").glob("*.json")):
             owner, _, issue_id = path.stem.rpartition("-")
-            if owner == org and (_load(path).get("pending") or {}).get("project") == project:
+            if owner != org:
+                continue
+            pending = self.record(org, issue_id).pending
+            if pending and pending.project == project:
                 yield issue_id
 
     def _backlog(self) -> dict:

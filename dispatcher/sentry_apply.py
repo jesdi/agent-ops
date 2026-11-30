@@ -14,6 +14,8 @@ from pathlib import Path
 
 from dispatcher import sentry_text
 from dispatcher.config import Repository
+from dispatcher.sentry_client import find_event, find_issue, read_issue
+from dispatcher.sentry_store import Pending, Record
 from dispatcher.workspace import read_worktree_file
 
 log = logging.getLogger(__name__)
@@ -34,6 +36,14 @@ class VerdictError(Exception):
 
 class Unconfirmed(Exception):
     """A write reported success and a re-read doesn't show it."""
+
+
+class Remapped(Exception):
+    """The attempt's GitHub write belongs to a repository no longer mapped."""
+
+
+class Superseded(Exception):
+    """The issue changed since its verdict, which no longer applies to it."""
 
 
 @dataclass(frozen=True)
@@ -91,12 +101,14 @@ def _check(entry: object, ids: frozenset[str]) -> None:
 
 
 def read_verdicts(path: Path, ids: frozenset[str]) -> list[dict]:
-    """The whole file or nothing: one bad entry rejects it."""
+    """The whole file or nothing: one bad entry or a missing id rejects it."""
     entries = _entries(Path(path))
     for entry in entries:
         _check(entry, ids)
     if len({e["id"] for e in entries}) != len(entries):
         raise VerdictError("an id is repeated")
+    if len(entries) != len(ids):
+        raise VerdictError(f"{len(ids) - len(entries)} issues have no verdict")
     return entries
 
 
@@ -121,24 +133,79 @@ class _Job:
     sentry: object
     github: object
     store: object
-    record: dict
+    record: Record
 
     @property
-    def pending(self) -> dict:
-        return self.record["pending"]
+    def pending(self) -> Pending:
+        assert self.record.pending
+        return self.record.pending
+
+    @property
+    def repo(self) -> str:
+        """The repository mapped now."""
+        return self.run.repository.repo
 
     def read(self) -> dict:
-        return self.sentry.issue(self.run.org, self.issue_id)
+        return read_issue(self.sentry, self.run.org, self.issue_id)
 
     def save(self) -> None:
         self.store.save(self.run.org, self.issue_id, self.record)
 
-    def url(self, number: int) -> str:
-        return f"https://github.com/{self.run.repository.repo}/issues/{number}"
+    def close(self) -> None:
+        """End the attempt, if there is one; `filed` stays."""
+        if self.record.pending:
+            self.record.pending = None
+            self.save()
+        self.store.drop_backlog(self.run.org, self.issue_id)
+
+    @property
+    def link(self) -> str:
+        """The GitHub issue a finished GitHub step filed, found or commented on."""
+        if self.pending.verdict == "duplicate":
+            return _url(self.pending.repo, self.pending.duplicate_of)
+        return _url(self.record.filed_repo, self.record.filed)
 
     @property
     def tag(self) -> str:
-        return f"agent-ops attempt {self.pending['attempt']}"
+        return f"agent-ops attempt {self.pending.attempt}"
+
+
+def _url(repo: str, number: int | None) -> str:
+    return f"https://github.com/{repo}/issues/{number}"
+
+
+def _review_entry(issue: dict) -> list:
+    """What tells one stay in Sentry's inbox from the next."""
+    inbox = issue.get("inbox") or {}
+    return [inbox.get("date_added"), inbox.get("reason")]
+
+
+def _escalating(issue: dict) -> bool:
+    return issue.get("substatus") == "escalating"
+
+
+def _came_back(pending: Pending, issue: dict) -> bool:
+    """It entered review again or escalated since it was judged."""
+    reentered = issue.get("inbox") and _review_entry(issue) != pending.entered
+    return bool(reentered) or (_escalating(issue) and not pending.escalating)
+
+
+def _is_archived(issue: dict) -> bool:
+    return (issue.get("status"), issue.get("substatus")) == (
+        "ignored", "archived_until_escalating")
+
+
+def _read_current(job: _Job) -> dict:
+    """The issue, while the verdict still applies to it. Read before a write
+    that would hide what Sentry or a person did since. An archive that landed
+    and was undone looks like one that never landed, except for `_came_back`."""
+    issue = job.read()
+    if _came_back(job.pending, issue):
+        raise Superseded("it came back for review after its verdict")
+    if (job.pending.verdict == "ignore" and issue.get("status") != "unresolved"
+            and not _is_archived(issue)):
+        raise Superseded("no longer unresolved")
+    return issue
 
 
 def _has_labels(issue: dict, *names: str) -> bool:
@@ -160,63 +227,67 @@ def _marked(job: _Job, issues: list[dict]) -> int | None:
 
 
 def _by_number(job: _Job) -> dict[int, dict]:
-    return {i["number"]: i for i in job.github.repo_issues(job.run.repository.repo)}
+    """The issues of the attempt's repository. Every GitHub write of an attempt
+    comes after this, so none goes to a repository it was not judged for."""
+    if job.pending.repo != job.repo:
+        raise Remapped(f"its GitHub write is for {job.pending.repo},"
+                       f" and {job.run.project} now maps to {job.repo}")
+    return {i["number"]: i for i in job.github.repo_issues(job.repo)}
 
 
 def _create(job: _Job) -> int:
     issue = job.read()
     body = sentry_text.issue_body(job.run.org, job.issue_id, issue,
-                                  job.sentry.latest_event(job.run.org, job.issue_id))
+                                  find_event(job.sentry, job.run.org, job.issue_id))
     return job.github.create_issue(
-        job.run.repository.repo, f"Sentry error {job.pending['short']}", body, labels=LABELS)
+        job.repo, f"Sentry error {job.pending.short}", body, labels=LABELS)
 
 
 def _confirmed_create(job: _Job, issues: dict[int, dict]) -> int:
     """File the issue, or take up the one this attempt already created, and
     return its number once a re-read shows it with its labels and marker. The
     number is saved first, so a listed one is never created again."""
-    number = job.pending.get("created")
-    if number not in issues:
-        number = job.pending["created"] = _create(job)
+    number = job.pending.created
+    if number is None or number not in issues:
+        number = job.pending.created = _create(job)
         job.save()
         issues = _by_number(job)
     issue = issues.get(number)
     if not (issue and _has_labels(issue, *LABELS) and _carries_marker(job, issue)):
-        raise Unconfirmed(f"{job.url(number)} is not there with its labels and marker")
+        raise Unconfirmed(
+            f"{_url(job.repo, number)} is not there with its labels and marker")
     return number
 
 
 def _earlier_filing(job: _Job, issues: dict[int, dict]) -> int | None:
     """The number an earlier attempt filed. An unconfirmed create of this one
     is not such proof."""
-    if job.record["filed"] or job.pending.get("created") in issues:
-        return job.record["filed"]
+    if job.record.filed or job.pending.created in issues:
+        return job.record.filed
     return _marked(job, list(issues.values()))
 
 
-def _find_or_create(job: _Job) -> tuple[int, str]:
-    """The GitHub issue of this Sentry issue and what the report says of it."""
+def _file(job: _Job) -> None:
+    """Find or create the GitHub issue of this Sentry issue."""
+    record, pending = job.record, job.pending
+    if record.filed and record.filed_repo != job.repo:
+        # Filed before the project was mapped elsewhere: linked, never filed
+        # again. That repository may be out of reach, so its state isn't read.
+        pending.outcome = "already filed"
+        return
     issues = _by_number(job)   # a failure files nothing
     number = _earlier_filing(job, issues)
-    if not number:
+    if number:
+        pending.outcome = "already filed"
+        pending.closed = issues.get(number, {}).get("state") == "CLOSED"
+    else:
         number = _confirmed_create(job, issues)
-        return number, f"filed {job.url(number)}"
-    closed = issues.get(number, {}).get("state") == "CLOSED"
-    return number, f"already filed as {job.url(number)}" + (" (closed)" if closed else "")
-
-
-def _file(job: _Job) -> None:
-    number, line = _find_or_create(job)
-    job.record["filed"] = job.pending["number"] = number
-    if job.pending.get("downgraded"):
-        line += (f" (downgrade: duplicate target #{job.pending['duplicate_of']}"
-                 f" is not an open issue)")
-    job.pending["line"] = line
+        pending.outcome = "filed"
+    record.filed, record.filed_repo = number, job.repo
 
 
 def _commented(job: _Job, number: int) -> bool:
-    return any(job.tag in body
-               for body in job.github.comments(job.run.repository.repo, number))
+    return any(job.tag in body for body in job.github.comments(job.repo, number))
 
 
 def _post_comment(job: _Job, number: int) -> None:
@@ -231,13 +302,12 @@ def _commented_on_target(job: _Job, number: int) -> bool:
     """True once the comment is on issue `number`; False when that is not an
     open issue to comment on. A comment already there counts even if the
     issue closed since."""
-    issues = job.github.repo_issues(job.run.repository.repo)   # lists no PRs
-    state = {i["number"]: i["state"] for i in issues}.get(number)
-    if state is None:
+    issue = _by_number(job).get(number)   # lists no PRs
+    if issue is None:
         return False
     if _commented(job, number):
         return True
-    if state != "OPEN":
+    if issue["state"] != "OPEN":
         return False
     _post_comment(job, number)
     return True
@@ -245,11 +315,12 @@ def _commented_on_target(job: _Job, number: int) -> bool:
 
 def _comment(job: _Job) -> None:
     """Comment on the duplicate target; without one the verdict becomes `bug`."""
-    number = job.pending["duplicate_of"]
-    if _commented_on_target(job, number):
-        job.pending.update(number=number, line=f"duplicate of {job.url(number)}")
+    pending = job.pending
+    assert pending.duplicate_of is not None   # _check_target
+    if _commented_on_target(job, pending.duplicate_of):
+        pending.outcome = "duplicate"
     else:
-        job.pending.update(verdict="bug", downgraded=True)
+        pending.verdict, pending.downgraded = "bug", True
 
 
 def _noted(job: _Job) -> bool:
@@ -258,38 +329,34 @@ def _noted(job: _Job) -> bool:
 
 
 def _note_text(job: _Job) -> str:
-    if job.pending["verdict"] == "ignore":
-        return f"Archived by agent-ops: {job.pending['reason']}"
-    return f"Tracked on GitHub: {job.url(job.pending['number'])}"
+    if job.pending.verdict == "ignore":
+        return f"Archived by agent-ops: {job.pending.reason}"
+    return f"Tracked on GitHub: {job.link}"
 
 
 def _note(job: _Job) -> None:
     if _noted(job):
         return
+    if job.pending.verdict == "ignore":
+        _read_current(job)   # no "Archived" note without its archive
     job.sentry.add_note(job.run.org, job.issue_id, f"{_note_text(job)}\n({job.tag})")
     if not _noted(job):
         raise Unconfirmed("the note is not there")
 
 
 def _review(job: _Job) -> None:
-    if not job.read().get("inbox"):
+    if not _read_current(job).get("inbox"):
         return
     job.sentry.mark_reviewed(job.run.org, job.issue_id)
     if job.read().get("inbox"):
         raise Unconfirmed("still for review")
 
 
-def _archived(job: _Job) -> bool:
-    issue = job.read()
-    return (issue.get("status"), issue.get("substatus")) == (
-        "ignored", "archived_until_escalating")
-
-
 def _archive(job: _Job) -> None:
-    if _archived(job):
+    if _is_archived(_read_current(job)):
         return
     job.sentry.archive(job.run.org, job.issue_id)
-    if not _archived(job):
+    if not _is_archived(job.read()):
         raise Unconfirmed("not archived until escalating")
 
 
@@ -297,14 +364,14 @@ _STEP = {"file": _file, "comment": _comment, "note": _note,
          "review": _review, "archive": _archive}
 
 
-def _next_step(pending: dict) -> str | None:
-    return next((s for s in STEPS[pending["verdict"]] if s not in pending["done"]), None)
+def _next_step(pending: Pending) -> str | None:
+    return next((s for s in STEPS[pending.verdict] if s not in pending.done), None)
 
 
 def _finish(job: _Job) -> None:
     while step := _next_step(job.pending):
         _STEP[step](job)
-        job.pending["done"].append(step)
+        job.pending.done.append(step)
         job.save()
 
 
@@ -316,54 +383,76 @@ def why(error: Exception) -> str:
     return str(error)[:MAX_REASON]
 
 
+def _line(job: _Job) -> str:
+    """The report line of the attempt's outcome."""
+    pending = job.pending
+    preposition = {"already filed": " as", "duplicate": " of"}.get(pending.outcome, "")
+    line = f"{pending.short}: {pending.outcome}{preposition} {job.link}"
+    if pending.closed:
+        line += " (closed)"
+    if pending.downgraded:
+        line += (f" (downgrade: duplicate target #{pending.duplicate_of}"
+                 f" is not an open issue)")
+    return line
+
+
+def _account(job: _Job, report: Report) -> None:
+    report.counts[job.pending.verdict] += 1
+    if job.pending.outcome:
+        report.lines.append(_line(job))
+
+
 def _complete(job: _Job, report: Report) -> None:
     """Run the pending record's missing steps and account for it."""
-    pending = job.pending
+    short = job.pending.short
     try:
         _finish(job)
+    except Superseded as e:
+        if job.pending.outcome:   # its GitHub step still happened
+            _account(job, report)
+        _skip(job, f"{short}: {e}", report)
     except Exception as e:  # one issue never stops the others
         log.warning("sentry %s/%s left pending", job.run.org, job.issue_id, exc_info=True)
-        report.pending.append(f"{pending['short']}: {why(e)}")
+        report.pending.append(f"{short}: {why(e)}")
+        _account(job, report)
     else:
-        job.record["pending"] = None
-        job.save()
-        job.store.drop_backlog(job.run.org, job.issue_id)
-    report.counts[pending["verdict"]] += 1
-    if "line" in pending:
-        report.lines.append(f"{pending['short']}: {pending['line']}")
+        _account(job, report)
+        job.close()
 
 
-def _skip(job: _Job, short: str, report: Report) -> None:
-    job.store.drop_backlog(job.run.org, job.issue_id)
-    report.skipped.append(f"{short}: no longer eligible")
+def _skip(job: _Job, line: str, report: Report) -> None:
+    """End the attempt, if any. An issue for review is listed, and so judged, again."""
+    job.close()
+    report.skipped.append(line)
 
 
 def _start(job: _Job, verdict: dict, report: Report) -> None:
     """Re-read the issue and, when it is still eligible, save the new attempt."""
-    run, issue = job.run, job.read()
+    run = job.run
+    issue = find_issue(job.sentry, run.org, job.issue_id)
     short = sentry_text.short_name(issue, job.issue_id)
     added = job.store.backlog_added(run.org, job.issue_id)
     if not eligible(issue, run.project, added, run.now):
-        _skip(job, short, report)
+        _skip(job, f"{short}: no longer eligible", report)
         return
-    job.record["pending"] = {
-        "attempt": uuid.uuid4().hex[:12], "project": run.project, "short": short,
-        "verdict": verdict["verdict"], "duplicate_of": verdict.get("duplicate_of"),
-        "reason": " ".join(verdict["reason"].split())[:MAX_REASON], "done": []}
+    job.record.pending = Pending(
+        attempt=uuid.uuid4().hex[:12], project=run.project, repo=job.repo, short=short,
+        verdict=verdict["verdict"], duplicate_of=verdict.get("duplicate_of"),
+        reason=" ".join(verdict["reason"].split())[:MAX_REASON],
+        entered=_review_entry(issue), escalating=_escalating(issue))
     job.save()
     _complete(job, report)
 
 
 def _resume_one(job: _Job, report: Report) -> None:
     """No eligibility rule: an archived issue is no longer unresolved while
-    its note may still be missing. The project check still applies."""
-    if _in_project(job.read(), job.run.project):
+    its note may still be missing. The project check still applies, and the
+    steps check that the issue did not change since its verdict."""
+    issue = find_issue(job.sentry, job.run.org, job.issue_id)
+    if _in_project(issue, job.run.project):
         _complete(job, report)
-        return
-    short = job.pending["short"]
-    job.record["pending"] = None
-    job.save()
-    _skip(job, short, report)
+    else:
+        _skip(job, f"{job.pending.short}: no longer eligible", report)
 
 
 def apply(run: Run, verdict_file: Path, sentry, github, store) -> Report:
@@ -373,7 +462,7 @@ def apply(run: Run, verdict_file: Path, sentry, github, store) -> Report:
         job = _Job(run, issue_id, sentry, github, store, store.record(run.org, issue_id))
         try:
             # An unfinished attempt is finished first: a new one could post twice.
-            if job.pending:
+            if job.record.pending:
                 _resume_one(job, report)
             else:
                 _start(job, verdict, report)
@@ -388,9 +477,10 @@ def resume(run: Run, sentry, github, store) -> Report:
     report = Report()
     for issue_id in store.pending(run.org, run.project):
         job = _Job(run, issue_id, sentry, github, store, store.record(run.org, issue_id))
+        short = job.pending.short
         try:
             _resume_one(job, report)
         except Exception as e:
             log.warning("sentry %s/%s not resumed", run.org, issue_id, exc_info=True)
-            report.pending.append(f"{job.pending['short']}: {why(e)}")
+            report.pending.append(f"{short}: {why(e)}")
     return report

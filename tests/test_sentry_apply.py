@@ -1,13 +1,15 @@
 """Edges of the Sentry apply path the acceptance tests leave out."""
 import json
 import subprocess
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from dispatcher import github, sentry_apply, sentry_client, sentry_text
-from test_sentry_apply_acceptance import (NOW, ORG, World, client, fake_sentry_server,
-                                          marker, sentry_issue, verdict)
+from test_sentry_apply_acceptance import (NOW, ORG, REPO, World, client,
+                                          fake_sentry_server, marker, sentry_issue,
+                                          url, verdict)
 
 
 @pytest.fixture
@@ -149,10 +151,10 @@ def test_a_lagging_re_read_does_not_create_twice(world):
 
     world.github.repo_issues = repo_issues
     assert world.apply(verdict("bug")).pending
-    assert world.store().record(ORG, "4501")["filed"] is None
+    assert world.store().record(ORG, "4501").filed is None
     assert world.resume().pending == []
     assert len(world.github.created()) == 1
-    assert world.store().record(ORG, "4501")["filed"] == 700
+    assert world.store().record(ORG, "4501").filed == 700
 
 
 def test_a_created_issue_without_its_labels_stays_pending(world):
@@ -162,7 +164,7 @@ def test_a_created_issue_without_its_labels_stays_pending(world):
     assert world.apply(verdict("bug")).pending
     assert world.resume().pending
     assert len(world.github.created()) == 1 and world.sentry.log == []
-    assert world.store().record(ORG, "4501")["filed"] is None
+    assert world.store().record(ORG, "4501").filed is None
 
 
 def test_a_created_issue_with_differently_cased_labels_completes(world):
@@ -170,7 +172,7 @@ def test_a_created_issue_with_differently_cased_labels_completes(world):
     world.github.create_issue = lambda repo, title, body, labels=(): create(
         repo, title, body, labels=("Bug", "Sentry-Source"))
     assert world.apply(verdict("bug")).pending == []
-    assert world.store().record(ORG, "4501")["filed"] == 700
+    assert world.store().record(ORG, "4501").filed == 700
     assert len(world.sentry.texts["4501"]) == 1
 
 
@@ -178,4 +180,173 @@ def test_a_marker_is_found_under_a_differently_cased_label(world):
     world.github.existing(655, labels=("Sentry-Source",), body=f"x\n\n{marker()}")
     assert world.apply(verdict("bug")).pending == []
     assert world.github.created() == []
-    assert world.store().record(ORG, "4501")["filed"] == 655
+    assert world.store().record(ORG, "4501").filed == 655
+
+
+@pytest.mark.parametrize("verdicts", [[], [verdict("bug")]], ids=["empty", "partial"])
+def test_a_verdict_file_that_leaves_an_issue_out_is_rejected(world, verdicts):
+    world.sentry.add(sentry_issue("4502", "PE-FRONTEND-3B"))
+    with pytest.raises(sentry_apply.VerdictError, match="no verdict"):
+        world.apply(*verdicts)
+    assert world.writes() == []
+
+
+# -- what changed between the verdict and its resume --------------------------
+
+def fail_next_read_after(world, op):
+    """`op` lands, and the read that would confirm it answers 502."""
+    write, read = getattr(world.sentry, op), world.sentry.issue
+
+    def failing(org, issue_id):
+        world.sentry.issue = read
+        raise sentry_client.SentryError("502", status=502)
+
+    def landed(org, issue_id):
+        write(org, issue_id)
+        world.sentry.issue = failing
+
+    setattr(world.sentry, op, landed)
+    return lambda: setattr(world.sentry, op, write)
+
+
+@pytest.mark.parametrize("kind, op", [("ignore", "archive"), ("bug", "mark_reviewed")])
+def test_resume_does_not_undo_an_escalation_after_a_landed_write(world, kind, op):
+    restore = fail_next_read_after(world, op)
+    assert world.apply(verdict(kind)).pending
+    restore()
+    world.sentry.escalate("4501")
+    filed = world.store().record(ORG, "4501").filed
+
+    report = world.resume()
+    assert report.skipped and not report.pending
+    assert world.sentry.count(op) == 1
+    assert world.sentry.issues["4501"]["status"] == "unresolved"
+    assert world.sentry.issues["4501"]["inbox"]
+    record = world.store().record(ORG, "4501")
+    assert record.pending is None and record.filed == filed
+    assert bool(filed) is (kind == "bug") is bool(report.lines)
+    # Judged again, as a new attempt.
+    assert world.apply(verdict("ignore")).counts["ignore"] == 1
+    assert world.sentry.issues["4501"]["substatus"] == "archived_until_escalating"
+
+
+def test_a_second_escalation_is_told_from_the_first_by_its_inbox_date(world):
+    def escalate(date):
+        world.sentry.issues["4501"].update(
+            status="unresolved", substatus="escalating",
+            inbox={"reason": 3, "date_added": date})
+
+    escalate("2026-11-29T04:00:00Z")
+    restore = fail_next_read_after(world, "archive")
+    assert world.apply(verdict("ignore")).pending
+    restore()
+    escalate("2026-11-30T04:00:00Z")
+    assert world.resume().skipped
+    assert world.sentry.count("archive") == 1
+
+
+@pytest.mark.parametrize("stopped_at", ["add_note", "archive"])
+def test_resume_leaves_an_issue_a_person_resolved(world, stopped_at):
+    world.sentry.noop.add(stopped_at)
+    assert world.apply(verdict("ignore")).pending
+    world.sentry.noop.clear()
+    world.sentry.issues["4501"].update(status="resolved", inbox=None)
+    before = world.writes()
+
+    report = world.resume()
+    assert report.skipped and not report.pending and report.counts["ignore"] == 0
+    assert world.writes() == before
+    assert world.sentry.issues["4501"]["status"] == "resolved"
+    assert list(world.store().pending(ORG, "pe-frontend")) == []
+
+
+def merge(world, old, into):
+    """Sentry answers the id of a merged issue with the surviving issue."""
+    read = world.sentry.issue
+    world.sentry.issue = lambda org, i: read(org, into if i == old else i)
+
+
+def test_a_merged_issue_gets_no_write(world):
+    world.sentry.add(sentry_issue("4502", "PE-FRONTEND-3B"))
+    merge(world, "4501", into="4502")
+    report = world.apply(verdict("bug"), verdict("ignore", "4502"))
+    assert report.skipped == ["4501: no longer eligible"]
+    assert world.github.log == []
+    assert {entry[1] for entry in world.sentry.log} == {"4502"}
+
+
+def test_resume_does_not_archive_the_issue_its_own_was_merged_into(world):
+    world.sentry.add(sentry_issue("4502", "PE-FRONTEND-3B"))
+    world.sentry.noop.add("archive")
+    assert world.apply(verdict("ignore"), ids=["4501"]).pending
+    world.sentry.noop.clear()
+    merge(world, "4501", into="4502")
+    before = world.writes()
+
+    assert world.resume().skipped
+    assert world.writes() == before
+    assert list(world.store().pending(ORG, "pe-frontend")) == []
+
+
+def test_a_bug_without_any_event_left_is_filed_without_frames(world):
+    def latest_event(org, issue_id):
+        raise sentry_client.SentryError("404", status=404)
+
+    world.sentry.latest_event = latest_event
+    assert world.apply(verdict("bug")).pending == []
+    assert "TypeError" in world.body() and "  at " not in world.body()
+
+
+# -- a Sentry project mapped to another repository ----------------------------
+
+OTHER = "jesdi/other"
+
+
+def remap(world):
+    """Map the project to OTHER, where #640 and #700 are unrelated open issues.
+    The fake GitHub fails on any call for REPO, or for OTHER before this."""
+    world.repository = replace(world.repository, repo=OTHER)
+    touched = []
+    for name in ("repo_issues", "create_issue", "comments", "comment"):
+        setattr(world.github, name, lambda *a, _n=name, **k: touched.append(_n))
+    return touched
+
+
+def test_an_issue_filed_before_a_remap_is_linked_where_it_was_filed(world):
+    world.apply(verdict("bug"))
+    world.sentry.escalate("4501")
+    touched = remap(world)
+
+    report = world.apply(verdict("bug"))
+    assert report.lines == [f"PE-FRONTEND-3A: already filed as {url(700)}"]
+    assert url(700) in world.sentry.texts["4501"][-1]
+    assert touched == []
+    record = world.store().record(ORG, "4501")
+    assert (record.filed_repo, record.filed) == (REPO, 700)
+
+
+@pytest.mark.parametrize("kind, op, extra", [
+    ("bug", "create_issue", {}), ("duplicate", "comment", {"duplicate_of": 640})])
+def test_a_pending_github_write_is_not_made_in_another_repository(world, kind, op, extra):
+    world.github.existing(640)
+    world.github.noop.add(op)
+    assert world.apply(verdict(kind, **extra)).pending
+    touched = remap(world)
+
+    for _ in range(2):
+        (line,) = world.resume().pending
+        assert REPO in line and OTHER in line
+    assert touched == [] and world.sentry.log == []
+
+
+def test_a_finished_comment_is_linked_where_it_was_posted(world):
+    world.github.existing(640)
+    world.sentry.noop.add("add_note")
+    assert world.apply(verdict("duplicate", duplicate_of=640)).pending
+    world.sentry.noop.clear()
+    touched = remap(world)
+
+    report = world.resume()
+    assert report.lines == [f"PE-FRONTEND-3A: duplicate of {url(640)}"]
+    assert url(640) in world.sentry.texts["4501"][0]
+    assert touched == []
