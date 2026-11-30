@@ -45,6 +45,10 @@ MCP_SERVER = "sentry"
 CAP = sentry_apply.MAX_VERDICTS   # issues per Sentry project and run
 BODY_CHARS = 1000                 # of each open GitHub issue
 SESSION_TIMEOUT_SECONDS = 20 * 60
+# What the runner starts its container with. A herdr pane inherits the herdr
+# server's env, not the pass's. Never a secret: herdr gets `env` in its argv.
+LAUNCH_ENV_VARS = ("AGENT_OPS_STATE_DIR", "AGENT_OPS_COMMAND_WRAPPER",
+                   "AGENT_OPS_SESSION_IMAGE")
 
 
 @dataclass(frozen=True)
@@ -148,7 +152,7 @@ def _expired(state_dir: str) -> bool:
 def _launch(state_dir: str, config_path: str) -> bool:
     """The tab gets no secret: its argv and env are visible, so the runner
     decrypts its own. A failed launch keeps the request for the next pass."""
-    env = {k: os.environ[k] for k in ("AGENT_OPS_STATE_DIR",) if os.environ.get(k)}
+    env = {k: os.environ[k] for k in LAUNCH_ENV_VARS if os.environ.get(k)}
     tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB_LABEL, triage._repo_dir(), env=env)
     if tab is not None:
         # Written first: the runner removes it, perhaps before `run` returns.
