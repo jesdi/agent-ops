@@ -453,33 +453,38 @@ class Sources:
         running for the window, so a wedged server costs one slow probe per TTL,
         not one per request.
         """
-        cached = self._triage_running
-        if cached is not None and self._clock() - cached[0] < TRIAGE_TTL_SECONDS:
-            _, running, held = cached
-        else:
-            try:
-                running = triage.running()
-            except Exception:
-                running = False
-            try:
-                held = claims.sweeps_held(self.state_dir, running)
-            except Exception:
-                held = int(running)
-            # stamped after the probe: a slow (30 s) probe must not expire its own window
-            self._triage_running = (self._clock(), running, held)
+        running, held = self._probe_sweeps()
         try:
             paused = claims.requests_pending(self.state_dir) or running
         except Exception:
             paused = running
         return paused, held
 
+    def _probe_sweeps(self) -> tuple[bool, int]:
+        """(triage sweep running, units both sweeps hold), cached for
+        TRIAGE_TTL_SECONDS; see triage_state."""
+        cached = self._triage_running
+        if cached is not None and self._clock() - cached[0] < TRIAGE_TTL_SECONDS:
+            return cached[1:]
+        try:
+            running = triage.running()
+        except Exception:
+            running = False
+        try:
+            held = claims.sweeps_held(self.state_dir, running)
+        except Exception:
+            held = int(running)
+        # stamped after the probe: a slow (30 s) probe must not expire its own window
+        self._triage_running = (self._clock(), running, held)
+        return running, held
+
     def claims_paused_by(self) -> str:
         """What claims wait for, in words; "" when nothing pauses them. Reuses
         triage_state's cached probe. Degrades to "" like it."""
         try:
-            self.triage_state()
+            running, _ = self._probe_sweeps()
             causes = []
-            if self._triage_running[1] or triage.load_request(self.state_dir) is not None:
+            if running or triage.load_request(self.state_dir) is not None:
                 causes.append("triage sweep")
             if sentry_intake.pending(self.state_dir):
                 causes.append("Sentry intake")

@@ -600,6 +600,17 @@ def test_triage_state_unreadable_request_file_keeps_the_probed_value(tmp_path, m
         assert src.triage_state() == (probed, probed)
 
 
+def test_claims_paused_by_is_empty_when_a_request_cannot_be_read(monkeypatch, src):
+    import dispatcher.triage as triage_mod
+
+    def boom(*_a, **_kw):
+        raise OSError("simulated unreadable request file")
+
+    monkeypatch.setattr(triage_mod, "running", lambda: False)
+    monkeypatch.setattr(triage_mod, "load_request", boom)
+    assert src.claims_paused_by() == ""
+
+
 def _triage_sources(tmp_path, monkeypatch, probe):
     """Sources + clock + call counter around a monkeypatched triage.running."""
     import dispatcher.triage as triage_mod

@@ -59,6 +59,17 @@ def test_missing_env_drops_quietly(monkeypatch, capsys):
     assert "TELEGRAM" in capsys.readouterr().err
 
 
+def test_a_failed_send_is_reported_and_returns_no_message_id(monkeypatch, capsys):
+    def refuse(url, payload):
+        raise OSError("connection refused")
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "TOK")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "CHAT")
+    monkeypatch.setattr(notify, "_http_post", refuse)
+    assert notify.Notifier().send("daily_digest", lines=["x"]) == 0
+    assert "telegram send failed: connection refused" in capsys.readouterr().err
+
+
 def test_dry_run_prints(monkeypatch, capsys):
     monkeypatch.setattr(notify, "_http_post",
                         lambda url, payload: (_ for _ in ()).throw(AssertionError))

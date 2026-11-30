@@ -229,7 +229,7 @@ def refuse_legacy_task_files(state_dir: str, args: argparse.Namespace) -> None:
     --sentry only enqueue a request and read no task. --migrate-tmux reads them, but
     the updater runs it before migrate-tasks, so refusing it would fail the
     deploy; it leaves a legacy file out (state.scan) and unchanged."""
-    if args.triage or args.sentry or args.migrate_tmux:
+    if any((args.triage, args.sentry, args.migrate_tmux)):
         return
     try:
         legacy = pending(state_dir)

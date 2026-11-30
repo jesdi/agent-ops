@@ -353,15 +353,13 @@ def _quarantine(root: Path) -> list[str]:
 
 def _verdict(cfg, root, now, units, tabs, tasks, hb, usages, marker) -> str:
     projects = {r.name: r.project for r in cfg.repositories}
-    triage_tab = tabs is not None and triage.TAB_LABEL in tabs
     held = _sweeps(root, tabs)
-    request = _time((_json(root / triage.REQUEST_FILE) or {}).get("requested_at"))
     gate = read_model.usage_view(
         usages, now=now, pace=cfg.pace, default_model=cfg.models.gate_entry().model_id,
         mode="auto", routed=usages.keys(), pinned=cfg.models.pinned).gate
     blocker = read_model.local_blocker(
         hb, now=now, tasks=tasks, capacity=cfg.capacity, gate=gate,
-        claims_paused=triage_tab or claims.requests_pending(root),
+        claims_paused=_claims_paused(root, tabs),
         triage_running=held, projects=projects, max_open=cfg.max_open)
     if blocker == "dispatcher-down":
         return _stale_heartbeat(root, units, hb, now)
@@ -404,6 +402,10 @@ def _last_pass(root: Path, hb: dict | None, now: datetime) -> str:
             + ("custom schedule" if hb.get("custom") else f"interval {hb.get('interval_minutes')}m"))
 
 
+def _claims_paused(root: Path, tabs) -> bool:
+    return triage.TAB_LABEL in (tabs or ()) or claims.requests_pending(root)
+
+
 def _sweeps(root: Path, tabs) -> int:
     """Units the triage sweep and the Sentry intake hold, by the tab snapshot."""
     live = tabs or set()
@@ -422,14 +424,22 @@ def _requests(root: Path, now: datetime) -> list[tuple[str, str, int]]:
     return out
 
 
+def _pause_evidence(root: Path, now: datetime) -> str:
+    return ", ".join(f"{file}, {age}m old"
+                     for _, file, age in _requests(root, now)) or "triage tab live"
+
+
+def _auth_evidence(marker: dict | None, now: datetime) -> str:
+    since = _time((marker or {}).get("since"))
+    return (f"usage unknowable since {_hhmm(since, now)} — re-login likely"
+            if since else "usage unknowable")
+
+
 def _evidence(name, gate, usages, marker, root, projects, tasks, cfg, now, held):
     if name == "claims-paused":
-        return ", ".join(f"{file}, {age}m old"
-                         for _, file, age in _requests(root, now)) or "triage tab live"
+        return _pause_evidence(root, now)
     if name == "auth-dark":
-        since = _time((marker or {}).get("since"))
-        return (f"usage unknowable since {_hhmm(since, now)} — re-login likely"
-                if since else "usage unknowable")
+        return _auth_evidence(marker, now)
     if name == "budget-blocked":
         age = round((now.timestamp() - usages[gate.provider].fetched_at) / 60)
         return f"resets in {round(gate.minutes_to_reset)}m, usage read {age}m ago"
@@ -460,10 +470,14 @@ def _holds(root, marker, now) -> str:
     holds = [f"{name} request ({age}m old)" for name, _, age in _requests(root, now)]
     if (root / "budget-stalled").exists():
         holds.append("budget-stalled")
-    since = _time((marker or {}).get("since"))
-    if marker is not None:
-        holds.append(f"auth-dark since {_hhmm(since, now)}" if since else "auth-dark")
-    return " · ".join(holds + _quarantine(root)) or "none"
+    return " · ".join(holds + _auth_hold(marker, now) + _quarantine(root)) or "none"
+
+
+def _auth_hold(marker: dict | None, now: datetime) -> list[str]:
+    if marker is None:
+        return []
+    since = _time(marker.get("since"))
+    return [f"auth-dark since {_hhmm(since, now)}" if since else "auth-dark"]
 
 
 def _age(task: state.TaskState, now: datetime) -> str:

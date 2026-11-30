@@ -127,8 +127,7 @@ def _run_pass(cfg: Config, deps: Deps, dry_run: bool = False,
     # Phase 2: new claims, with whatever capacity phase 1 and inspection left.
     if not claims_paused:
         _claim_new(eff, deps, eff.repositories, admit, order, dry_run, pass_started)
-    if not dry_run:
-        _launch_exams(cfg, config_path)
+    _launch_exams(cfg, config_path, dry_run)
     _sync_artifacts(cfg, dry_run=dry_run, auth=deps.github.auth)
     _flush_finished(cfg, deps, dry_run)
     _write_heartbeat(cfg, pass_started)
@@ -148,7 +147,9 @@ def _launch_requested(cfg: Config, eff: Config, deps: Deps, admit: Admit,
     return replace(eff, capacity=max(0, eff.capacity - launched))
 
 
-def _launch_exams(cfg: Config, config_path: str) -> None:
+def _launch_exams(cfg: Config, config_path: str, dry_run: bool) -> None:
+    if dry_run:
+        return
     try:   # the runner does the work, outside task capacity; never aborts the pass
         exam_runner.launch(cfg, config_path)
     except Exception as exc:  # noqa: BLE001
@@ -294,10 +295,10 @@ def main() -> None:
     _run_mode(args, boot, cfg, deps)
 
 
-def _run_mode(args: argparse.Namespace, boot: Config, cfg: Config, deps: Deps) -> None:
-    if args.digest:
-        send_digest(cfg, deps)
-    elif args.triage:
+def _run_sweep_mode(args: argparse.Namespace, cfg: Config, deps: Deps) -> bool:
+    """Queue or run the triage sweep or the Sentry intake; False when `args`
+    ask for neither."""
+    if args.triage:
         _enqueue_triage(cfg)
     elif args.triage_run:
         triage.guarded_sweep(cfg, deps)
@@ -305,6 +306,16 @@ def _run_mode(args: argparse.Namespace, boot: Config, cfg: Config, deps: Deps) -
         _enqueue_sentry(cfg)
     elif args.sentry_run:
         print(f"sentry intake: {sentry_intake.run_standalone(cfg, deps.github)}")
+    else:
+        return False
+    return True
+
+
+def _run_mode(args: argparse.Namespace, boot: Config, cfg: Config, deps: Deps) -> None:
+    if args.digest:
+        send_digest(cfg, deps)
+    elif _run_sweep_mode(args, cfg, deps):
+        return
     elif args.migrate_tmux:
         _migrate_tmux(cfg)
     else:

@@ -369,6 +369,12 @@ def tick(cfg: Config, deps, config_path: str) -> bool:
     if claims.box_free(cfg.capacity, load_all(cfg.state_dir),
                        triage_running=claims.sweeps_held(cfg.state_dir, False)) <= 0:
         return False  # wait for a natural release; never preempt
+    return _launch(cfg, deps, config_path)
+
+
+def _launch(cfg: Config, deps, config_path: str) -> bool:
+    """Start the sweep runner in its tab. A failed launch drops the request
+    and reports it."""
     tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB_LABEL, _repo_dir(),
                            env=_launch_env())
     if tab is None:
