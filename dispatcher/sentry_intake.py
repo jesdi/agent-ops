@@ -6,27 +6,39 @@ trusts (the prefetched ids) stays in this process's memory. A failure in any
 Sentry project of an agent-ops project stops that project's new verdicts."""
 from __future__ import annotations
 
+import fcntl
 import itertools
 import json
 import logging
 import os
+import shlex
 import subprocess
+import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 
-from dispatcher import (containers, github_app, host_auth, sentry_apply,
-                        sentry_text, state)
+from dispatcher import (containers, github_app, herdr, host_auth, sentry_apply,
+                        sentry_text, state, triage)
 from dispatcher.config import Config, Repository, Sentry, by_project
 from dispatcher.models import DEFAULT_PROVIDER, Entry
 from dispatcher.prompts import render_sentry_intake_prompt
-from dispatcher.sentry_client import SentryError
+from dispatcher.sentry_client import SentryClient, SentryError
 from dispatcher.sentry_store import Store
+from dispatcher.usage import admits
+from dispatcher.usage_providers import fetch_all
+from telegram.notify import Notifier
 
 log = logging.getLogger(__name__)
 
 LOCK = "sentry/intake.lock"
+LAUNCHED = "sentry/launched"   # from a launch until its runner takes the lock
+# ponytail: a runner that dies before the lock holds its unit this long
+LAUNCH_GRACE_SECONDS = 10 * 60
+REQUEST_FILE = "sentry-request.json"
+TAB_LABEL = "sentry"
 RUNS_DIR = "sentry-runs"   # not under sentry/: a session mounts its own directory
 VERDICTS_FILE = "verdicts.json"
 MCP_SERVER = "sentry"
@@ -63,10 +75,117 @@ class IntakeError(Exception):
     pass
 
 
+# -- the request and its launch -----------------------------------------------
+
+def locked(state_dir: str | Path) -> bool:
+    """A runner holds the intake lock. Writes nothing: `agent-ops status` asks."""
+    try:
+        with open(Path(state_dir) / LOCK) as fh:   # closing releases the probe
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _launching(state_dir: str | Path) -> bool:
+    try:
+        launched = (Path(state_dir) / LAUNCHED).stat().st_mtime
+    except OSError:
+        return False
+    return time.time() - launched < LAUNCH_GRACE_SECONDS
+
+
+def running(state_dir: str | Path) -> bool:
+    """The lock, a launch that has not taken it yet, or a busy tab. The tab
+    alone is not enough: a failed lookup reads as no tab."""
+    if locked(state_dir) or _launching(state_dir):
+        return True
+    tab = herdr.Tab.find(TAB_LABEL)
+    return tab is not None and tab.alive
+
+
+def pending(state_dir: str | Path) -> bool:
+    """A request waits for its runner; it pauses new claims."""
+    return (Path(state_dir) / REQUEST_FILE).exists()
+
+
+def enqueue(state_dir: str | Path) -> bool:
+    if pending(state_dir) or running(state_dir):
+        return False
+    state.write_json_atomic(Path(state_dir) / REQUEST_FILE,
+                            {"requested_at": datetime.now(timezone.utc).isoformat()})
+    return True
+
+
+def tick(cfg: Config, deps, admit: Callable[[str], bool], config_path: str,
+         free: int) -> int:
+    """Once per pass: expire or launch a pending request; the capacity units a
+    launch took. The request stays until the runner consumes it."""
+    if not pending(cfg.state_dir) or running(cfg.state_dir):
+        return 0
+    if _expired(cfg.state_dir):
+        (Path(cfg.state_dir) / REQUEST_FILE).unlink(missing_ok=True)
+        deps.notifier.send("sentry_report", project="all projects",
+                           lines=["skipped: the intake did not start within 2 h"])
+        return 0
+    if free <= 0 or _entry(cfg, admit) is None:
+        return 0
+    return int(_launch(cfg.state_dir, config_path))
+
+
+def _expired(state_dir: str) -> bool:
+    """An unreadable request is expired too."""
+    try:
+        doc = json.loads((Path(state_dir) / REQUEST_FILE).read_text())
+        requested = str(doc["requested_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+    return triage.expired(requested, datetime.now(timezone.utc).isoformat())
+
+
+def _launch(state_dir: str, config_path: str) -> bool:
+    """The tab gets no secret: its argv and env are visible, so the runner
+    decrypts its own. A failed launch keeps the request for the next pass."""
+    env = {k: os.environ[k] for k in ("AGENT_OPS_STATE_DIR",) if os.environ.get(k)}
+    tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB_LABEL, triage._repo_dir(), env=env)
+    if tab is not None:
+        # Written first: the runner removes it, perhaps before `run` returns.
+        marker = Path(state_dir) / LAUNCHED
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        # `; exit`: the shell ends with the runner, so the tab never reads as busy after it
+        if tab.run(f"{shlex.quote(sys.executable)} -m dispatcher.main "
+                   f"--config {shlex.quote(config_path)} --sentry-run; exit"):
+            return True
+        marker.unlink(missing_ok=True)
+    log.warning("sentry runner launch failed: herdr tab could not run it")
+    return False
+
+
+def run_standalone(cfg: Config, github) -> str:
+    """`run` as `--sentry-run` does it: in a herdr tab no unit loaded
+    credentials into, so every secret comes from the secret cache."""
+    usages = fetch_all(cfg)
+    now = datetime.now(timezone.utc)
+    return run(cfg, cfg.state_dir, Edges(
+        run=subprocess.run, secret=github_app.cached, sentry=SentryClient, github=github,
+        app=github_app.Client(secret=github_app.cached),
+        admit=lambda model: admits(usages, model, now, cfg.pace).admitted,
+        notifier=Notifier(console_url=cfg.console_url,
+                          multi_repository=len(cfg.repositories) > 1,
+                          secret=lambda name: github_app.cached(name).strip()),
+        now=lambda: datetime.now(timezone.utc)))
+
+
+# -- one run ------------------------------------------------------------------
+
 def run(cfg: Config, state_dir: str, edges: Edges) -> str:
     """"done", "not admitted" (keep the request) or "already running"."""
     try:
         with state.state_lock(state_dir, LOCK, timeout=0):
+            (Path(state_dir) / LAUNCHED).unlink(missing_ok=True)
             return _locked(cfg, state_dir, edges)
     except TimeoutError:
         return "already running"
@@ -82,6 +201,7 @@ def _locked(cfg: Config, state_dir: str, edges: Edges) -> str:
     entry = _entry(cfg, edges.admit)
     if entry is None:
         return "not admitted"
+    (Path(state_dir) / REQUEST_FILE).unlink(missing_ok=True)   # this run is it
     run_id = edges.now().astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     intake = _Intake(cfg, state_dir, edges, entry, Store(state_dir), run_id,
                      itertools.count(1))

@@ -349,32 +349,33 @@ def _launch_env() -> dict[str, str]:
             if os.environ.get(var)}
 
 
-def tick(cfg: Config, deps, config_path: str) -> None:
+def tick(cfg: Config, deps, config_path: str) -> bool:
     """Once per dispatcher pass: expire or launch a pending request. The
     request file survives until the runner consumes it, so claims stay
     paused across the launch gap; the herdr tab's liveness is the running
-    signal (no separate marker to leak on a crash)."""
+    signal (no separate marker to leak on a crash). True when this call
+    launched: the pass counts that unit without asking herdr again."""
     if running():
-        return
+        return False
     requested = load_request(cfg.state_dir)
     if requested is None:
-        return
+        return False
     if expired(requested, _now()):
         clear_request(cfg.state_dir)
         deps.notifier.send("triage_report",
                            lines=["skipped — no capacity within 2 h"])
-        return
-    # Box-wide, like every spawn site in main. No sweep is running here.
+        return False
+    # Box-wide, like every spawn site in main. No triage sweep is running here.
     if claims.box_free(cfg.capacity, load_all(cfg.state_dir),
-                       triage_running=False) <= 0:
-        return  # wait for a natural release; never preempt
+                       triage_running=claims.sweeps_held(cfg.state_dir, False)) <= 0:
+        return False  # wait for a natural release; never preempt
     tab = herdr.Tab.ensure(herdr.SYSTEM_WORKSPACE, TAB_LABEL, _repo_dir(),
                            env=_launch_env())
     if tab is None:
         clear_request(cfg.state_dir)
         deps.notifier.send("triage_report",
                            lines=["launch failed: herdr tab could not be created"])
-        return
+        return False
     # `; exit`: the tab's shell exits with the runner, so running() reads
     # the finished sweep as idle rather than still running.
     if not tab.run(f"{shlex.quote(sys.executable)} -m dispatcher.main "
@@ -382,3 +383,5 @@ def tick(cfg: Config, deps, config_path: str) -> None:
         clear_request(cfg.state_dir)
         deps.notifier.send("triage_report",
                            lines=["launch failed: herdr pane run failed"])
+        return False
+    return True

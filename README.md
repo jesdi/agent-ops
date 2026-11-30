@@ -191,9 +191,18 @@ gh label create human-required --repo OWNER/REPO \
 
 ### Sentry intake
 
-`dispatcher.sentry_intake.run` judges the for-review issues of every project
-with a `sentry:` block in a headless Claude session, files or archives them,
-and sends one Telegram report per project. What a deployment provides:
+The intake judges the for-review issues of every project with a `sentry:` block
+in a headless Claude session, files or archives them, and sends one Telegram
+report per project. `agent-ops-sentry.timer` runs `--sentry`, which queues
+`<state_dir>/sentry-request.json`. A dispatcher pass then opens a herdr tab
+`sentry` that runs `--sentry-run`, once a capacity unit is free and the usage
+gate admits an Anthropic model. A queued request pauses new claims, a running
+intake holds one unit, and a request not started within 2 h is dropped and
+reported. The console's Services page pauses, resumes, schedules and runs it
+(Run now on a pending or running intake queues nothing, and says so only in the
+service's log).
+
+What a deployment (agent-ops-infra) provides:
 
 - **Session image:** Node >= 22.15 and `@sentry/mcp-server` 0.51.0, installed so
   that `sentry-mcp` is on `PATH`. Nothing is downloaded at run time.
@@ -202,6 +211,35 @@ and sends one Telegram report per project. What a deployment provides:
   to the session), from two Sentry internal integrations, plus the GitHub App
   and Telegram secrets. The App must reach every mapped repository.
 - **Models:** only the Anthropic entries of the global `models.triage`.
+- **Units:** `agent-ops-sentry.service` (oneshot: the dispatcher with
+  `--sentry`, configured like `agent-ops-triage.service`) and
+  `agent-ops-sentry.timer`. The runner takes no credential from the unit or the
+  tab: it decrypts the `.cred` files above (`GITHUB_APP_ID`,
+  `GITHUB_APP_PRIVATE_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and both
+  Sentry tokens) itself. An entry in `secrets.tpl` alone is not known to be
+  enough.
+- **`services.yaml`:** a `sentry` entry, paused at first:
+
+  ```yaml
+  sentry:
+    name: Sentry intake
+    description: Judges the new Sentry issues.
+    schedule: {daily: "05:00", tz: Europe/Madrid}
+    paused: true
+  ```
+
+**Rollout.** Deploying either side alone fails: this release rejects a
+`services.yaml` without `sentry`, and the previous release rejects one with it.
+If the app goes first, the heartbeat's schedule (`_pass_schedule`) also falls
+back to a 5-minute interval without saying so. `sync-services.sh` is not in this
+repository, so check first whether it skips a mismatched config; otherwise
+deploy both together with the timers stopped.
+
+**Before the job is unpaused**, run these live checks on a throwaway Sentry
+issue with the real tokens and image: list it, add a note (as the integration),
+mark reviewed, archive it, and read it through the MCP under `dontAsk`. Check
+that the MCP's feedback tool is refused. The API region of a non-US organization
+is unverified too.
 
 Each session's files stay in `<state_dir>/sentry-runs/`; the intake's records
 are in `<state_dir>/sentry/`.

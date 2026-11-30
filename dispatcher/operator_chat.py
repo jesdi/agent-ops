@@ -7,6 +7,7 @@ import subprocess
 import telegram.inbound as inbound
 from dispatcher import queue_ops, triage
 from dispatcher.board import BoardError
+from dispatcher.claims import sweeps_held
 from dispatcher.config import Config, Repository, by_project
 from dispatcher.deps import Deps
 from dispatcher.drive import _woken
@@ -36,12 +37,15 @@ def _status_line(cfg: Config, repository: Repository | None, t: TaskState) -> st
 
 
 def _capacity_lines(cfg: Config, tasks: list[TaskState]) -> list[str]:
-    # The sweep holds a real capacity unit that occupies() cannot see (its work
+    # A sweep holds a real capacity unit that occupies() cannot see (its work
     # is a herdr tab, not a TaskState) — _run_pass reduces effective
     # capacity for it, so status must count it too or it reports 1/2 on a full
     # box for as long as the sweep runs.
-    held = 1 if triage.running() else 0
-    lines = ["triage sweep running (holds 1 slot)"] if held else []
+    triage_held = int(triage.running())
+    held = sweeps_held(cfg.state_dir, triage_held)
+    lines = ["triage sweep running (holds 1 slot)"] if triage_held else []
+    if held > triage_held:
+        lines.append("sentry intake running (holds 1 slot)")
     return lines + [f"capacity {sum(occupies(t.status) for t in tasks) + held}/{cfg.capacity}"]
 
 

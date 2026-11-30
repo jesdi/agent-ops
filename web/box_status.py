@@ -1,6 +1,7 @@
 """`agent-ops status`: a read-only report of the box from local state alone.
 
-Nothing here writes under the state dir, takes a lock or calls the network:
+Nothing here writes under the state dir or calls the network (the one lock
+taken is a momentary shared probe of the Sentry intake's):
 usage comes from the dispatcher's on-disk cache and the outside sources are
 the injected `Probes`, which only query."""
 from __future__ import annotations
@@ -16,7 +17,8 @@ from types import SimpleNamespace
 from typing import Callable, NamedTuple, TextIO
 from urllib.parse import quote
 
-from dispatcher import config, herdr, services_config, sessions, state, triage
+from dispatcher import (claims, config, herdr, sentry_intake, services_config,
+                        sessions, state, triage)
 from dispatcher.status import HumanReason, Kind, ended, occupies
 from dispatcher.usage import unavailable
 from dispatcher.usage_providers import cache_path, usage_from_json
@@ -352,14 +354,15 @@ def _quarantine(root: Path) -> list[str]:
 def _verdict(cfg, root, now, units, tabs, tasks, hb, usages, marker) -> str:
     projects = {r.name: r.project for r in cfg.repositories}
     triage_tab = tabs is not None and triage.TAB_LABEL in tabs
+    held = _sweeps(root, tabs)
     request = _time((_json(root / triage.REQUEST_FILE) or {}).get("requested_at"))
     gate = read_model.usage_view(
         usages, now=now, pace=cfg.pace, default_model=cfg.models.gate_entry().model_id,
         mode="auto", routed=usages.keys(), pinned=cfg.models.pinned).gate
     blocker = read_model.local_blocker(
         hb, now=now, tasks=tasks, capacity=cfg.capacity, gate=gate,
-        claims_paused=triage_tab or (root / triage.REQUEST_FILE).exists(),
-        triage_running=triage_tab, projects=projects, max_open=cfg.max_open)
+        claims_paused=triage_tab or claims.requests_pending(root),
+        triage_running=held, projects=projects, max_open=cfg.max_open)
     if blocker == "dispatcher-down":
         return _stale_heartbeat(root, units, hb, now)
     timer_down = _timer_down(units)
@@ -367,7 +370,7 @@ def _verdict(cfg, root, now, units, tabs, tasks, hb, usages, marker) -> str:
         return timer_down
     if blocker is None:
         return "no local blocker — candidates need GitHub (see console)"
-    return f"not claiming: {blocker} ({_evidence(blocker, gate, usages, marker, request, projects, tasks, cfg, now, triage_tab)})"
+    return f"not claiming: {blocker} ({_evidence(blocker, gate, usages, marker, root, projects, tasks, cfg, now, held)})"
 
 
 def _stale_heartbeat(root, units, hb, now) -> str:
@@ -401,10 +404,28 @@ def _last_pass(root: Path, hb: dict | None, now: datetime) -> str:
             + ("custom schedule" if hb.get("custom") else f"interval {hb.get('interval_minutes')}m"))
 
 
-def _evidence(name, gate, usages, marker, request, projects, tasks, cfg, now, triage_tab):
+def _sweeps(root: Path, tabs) -> int:
+    """Units the triage sweep and the Sentry intake hold, by the tab snapshot."""
+    live = tabs or set()
+    return claims.sweeps_held(root, triage.TAB_LABEL in live,
+                              intake_tab=sentry_intake.TAB_LABEL in live)
+
+
+def _requests(root: Path, now: datetime) -> list[tuple[str, str, int]]:
+    """(name, file, age in minutes) of each pending sweep request."""
+    out = []
+    for name, file in (("triage", triage.REQUEST_FILE),
+                       ("sentry", sentry_intake.REQUEST_FILE)):
+        at = _time((_json(root / file) or {}).get("requested_at"))
+        if at:
+            out.append((name, file, _minutes(at, now)))
+    return out
+
+
+def _evidence(name, gate, usages, marker, root, projects, tasks, cfg, now, held):
     if name == "claims-paused":
-        return (f"{triage.REQUEST_FILE}, {_minutes(request, now)}m old" if request
-                else "triage tab live")
+        return ", ".join(f"{file}, {age}m old"
+                         for _, file, age in _requests(root, now)) or "triage tab live"
     if name == "auth-dark":
         since = _time((marker or {}).get("since"))
         return (f"usage unknowable since {_hhmm(since, now)} — re-login likely"
@@ -414,11 +435,11 @@ def _evidence(name, gate, usages, marker, request, projects, tasks, cfg, now, tr
         return f"resets in {round(gate.minutes_to_reset)}m, usage read {age}m ago"
     if name == "projects-paused":
         return ", ".join(sorted({p.name for p in projects.values()})) + " paused in targets.yaml"
-    return f"{_used(tasks, triage_tab)}/{cfg.capacity} slots"
+    return f"{_used(tasks, held)}/{cfg.capacity} slots"
 
 
-def _used(tasks, triage_tab: bool) -> int:
-    return sum(occupies(t.status) for t in tasks) + int(triage_tab)
+def _used(tasks, held: int) -> int:
+    return sum(occupies(t.status) for t in tasks) + held
 
 
 def _dispatcher_row(root, hb, units, now) -> str:
@@ -435,10 +456,8 @@ def _units_row(units, now) -> str:
     return ", ".join(failed) or "all active"
 
 
-def _holds(root, request, marker, now) -> str:
-    holds = []
-    if request:
-        holds.append(f"triage request ({_minutes(request, now)}m old)")
+def _holds(root, marker, now) -> str:
+    holds = [f"{name} request ({age}m old)" for name, _, age in _requests(root, now)]
     if (root / "budget-stalled").exists():
         holds.append("budget-stalled")
     since = _time((marker or {}).get("since"))
@@ -572,9 +591,7 @@ def run(config_path: str, now: datetime, probes: Probes, out: TextIO) -> int:
     tasks = state.load_all(root)
     hb = _json(root / "pass.json")
     marker = _json(root / "auth-dark")
-    request = _time((_json(root / triage.REQUEST_FILE) or {}).get("requested_at"))
     usages = _usages(cfg, root, now)
-    triage_tab = tabs is not None and triage.TAB_LABEL in tabs
     verdict = _verdict(cfg, root, now, units, tabs, tasks, hb, usages, marker)
     if tabs is None:
         verdict += f" · herdr unreachable ({tabs_why})"
@@ -584,8 +601,8 @@ def run(config_path: str, now: datetime, probes: Probes, out: TextIO) -> int:
         ("units", _or_unknown(units, units_why, lambda u: _units_row(u, now))),
         ("projects", " · ".join(f"{n}: {'PAUSED' if p else 'active'}"
                                 for n, p in names.items())),
-        ("holds", _holds(root, request, marker, now)),
-        ("slots", f"{_used(tasks, triage_tab)}/{cfg.capacity}"),
+        ("holds", _holds(root, marker, now)),
+        ("slots", f"{_used(tasks, _sweeps(root, tabs))}/{cfg.capacity}"),
         ("tasks", _tasks_row(root, tasks, now, tabs, tabs_why)),
         ("questions", _questions_row(tasks, now, cfg.console_url)),
         ("errors", _or_unknown(journal, journal_why, lambda j: _errors_row(j, now),

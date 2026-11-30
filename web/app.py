@@ -396,7 +396,7 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
         mail = sources.undelivered_counts()
         return read_model.build_board_snapshot(
             tasks, capacity=reading.config.capacity,
-            onboarding_running=sources.onboarding_running(),
+            onboarding_running=sources.onboarding_running() + sources.intake_running(),
             models={(t.repository, t.issue): _model_for(reading, t) for t in tasks},
             pinned_tracks={(t.repository, t.issue): _pinned_track(reading, t) for t in tasks},
             events=sources.events_tail(EVENTS_SCAN_LIMIT), queues=[],
@@ -442,6 +442,7 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
             queues=queues, queue_stale=stale_any,
             # One session-layer probe for both signals (cf. dispatcher run_pass).
             claims_paused=claims_paused, triage_running=triage_running,
+            claims_paused_by=sources.claims_paused_by(),
             undelivered=_board_undelivered(tasks, mail),
             wake_blocked=sources.wake_blocked_issues(),
             admissions=_board_admissions(reading, tasks),

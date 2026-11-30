@@ -208,8 +208,14 @@ class FakeSources:
     def onboarding_running(self):
         return 0
 
+    def intake_running(self):
+        return 0
+
     def triage_state(self):
         return self._claims_paused, self._triage_running
+
+    def claims_paused_by(self):
+        return ""
 
     def events_tail(self, limit):
         return self.events[-limit:]

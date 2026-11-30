@@ -448,7 +448,8 @@ def build_board(tasks: list[TaskState], *, capacity: int,
                 usage: UsageView,
                 queues: list[tuple[str, list[dict]]],
                 queue_stale: bool, claims_paused: bool,
-                triage_running: bool,
+                triage_running: int,
+                claims_paused_by: str = "",
                 onboarding_running: int = 0,
                 undelivered: dict[tuple[str, int], int] | None = None,
                 wake_blocked: set[tuple[str, int]] | None = None,
@@ -465,20 +466,23 @@ def build_board(tasks: list[TaskState], *, capacity: int,
         tasks, capacity=capacity, models=models, events=events, queues=queues,
         undelivered=undelivered, wake_blocked=wake_blocked,
         admissions=admissions, ghosts=ghosts, pinned_tracks=pinned_tracks,
-        projects=projects, onboarding_running=onboarding_running)
+        projects=projects, onboarding_running=onboarding_running + triage_running)
+    forecast = next_claim(heartbeat, now=now, tasks=tasks,
+                          capacity=max(0, capacity - onboarding_running), gate=usage.gate,
+                          queues=queues,
+                          claims_paused=claims_paused,
+                          triage_running=triage_running,
+                          projects=projects,
+                          last_claimed=last_claimed,
+                          max_open=max_open,
+                          quarantined=quarantined or ())
+    if forecast.verdict == "claims-paused":
+        forecast.blocked_by = claims_paused_by
     return BoardView(
         columns=snapshot.columns, capacity=snapshot.capacity,
         median_cycle_seconds=snapshot.median_cycle_seconds,
         queue_stale=queue_stale, usage=usage,
-        next_claim=next_claim(heartbeat, now=now, tasks=tasks,
-                              capacity=max(0, capacity - onboarding_running), gate=usage.gate,
-                              queues=queues,
-                              claims_paused=claims_paused,
-                              triage_running=triage_running,
-                              projects=projects,
-                              last_claimed=last_claimed,
-                              max_open=max_open,
-                              quarantined=quarantined or ()))
+        next_claim=forecast)
 
 
 class TaskDetail(BaseModel):
@@ -916,7 +920,7 @@ Blocker = Literal["dispatcher-down", "claims-paused", "auth-dark",
 
 def local_blocker(heartbeat: dict | None, *, now: datetime,
                   tasks: list[TaskState], capacity: int, gate: GateView,
-                  claims_paused: bool, triage_running: bool,
+                  claims_paused: bool, triage_running: int,
                   projects: Mapping[str, Project],
                   max_open: int = sys.maxsize) -> Blocker | None:
     """The shared local claim gate, shared by the console forecast and
@@ -939,7 +943,7 @@ def _dispatch_blocker(heartbeat: dict | None, now: datetime, gate: GateView,
     return None
 
 
-def _room_blocker(tasks: list[TaskState], capacity: int, triage_running: bool,
+def _room_blocker(tasks: list[TaskState], capacity: int, triage_running: int,
                   projects: Mapping[str, Project], max_open: int) -> Blocker | None:
     """Every project paused, or no claim room."""
     if projects and all(p.paused for p in projects.values()):
@@ -1071,7 +1075,7 @@ def next_claim(heartbeat: dict | None, *, now: datetime,
                gate: GateView,
                queues: list[tuple[str, list[dict]]],
                claims_paused: bool = False,
-               triage_running: bool = False,
+               triage_running: int = 0,
                projects: Mapping[str, Project],
                last_claimed: Mapping[str, str],
                max_open: int = sys.maxsize,
