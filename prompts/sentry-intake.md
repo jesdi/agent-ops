@@ -32,5 +32,5 @@ Write `/intake/verdicts.json`, and nothing else, in this format:
       {"id": "4502", "verdict": "duplicate", "reason": "one short line", "duplicate_of": 640}
     ]}
 
-`id` is the `id` from `issues.json`, as a string, each at most once.
+`id` is the `id` from `issues.json`, as a string, each exactly once.
 `duplicate_of` is an issue number, present only for `duplicate`.

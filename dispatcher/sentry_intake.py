@@ -25,7 +25,7 @@ from dispatcher import (containers, github_app, herdr, host_auth, sentry_apply,
 from dispatcher.config import Config, Repository, Sentry, by_project
 from dispatcher.models import DEFAULT_PROVIDER, Entry
 from dispatcher.prompts import render_sentry_intake_prompt
-from dispatcher.sentry_client import SentryClient, SentryError
+from dispatcher.sentry_client import SentryClient, find_event, find_issue
 from dispatcher.sentry_store import Store
 from dispatcher.usage import admits
 from dispatcher.usage_providers import fetch_all
@@ -280,7 +280,7 @@ def _resume(intake: _Intake, org: str, mapped: dict, reader,
         pending = list(intake.store.pending(org, slug))
         if pending:
             # The writes use the other token: a refused read token stops them here.
-            _backlog_issue(intake, reader, org, pending[0])
+            find_issue(reader, org, pending[0])
             _merge(report, sentry_apply.resume(
                 _context(intake, org, slug, repository), _writer(intake, reader),
                 intake.edges.github, intake.store))
@@ -309,11 +309,11 @@ def _judge(intake: _Intake, reader, org: str, slug: str,
     """The context and the checked verdict file of one session; None when no
     issue is eligible."""
     try:
-        ids = _choose(intake, reader, org, slug)
-        if not ids:
+        issues = _prefetch(reader, org, _choose(intake, reader, org, slug))
+        if not issues:
             return None
-        verdicts = _session(intake, org, slug, repository,
-                            [_prefetch(reader, org, i) for i in ids])
+        ids = [i["id"] for i in issues]
+        verdicts = _session(intake, org, slug, repository, issues)
         sentry_apply.read_verdicts(verdicts, frozenset(ids))
     except sentry_apply.VerdictError as e:
         # Its text quotes what the session wrote: log it, never send it.
@@ -324,22 +324,11 @@ def _judge(intake: _Intake, reader, org: str, slug: str,
     return _context(intake, org, slug, repository, ids), verdicts
 
 
-def _backlog_issue(intake: _Intake, reader, org: str, issue_id: str) -> dict:
-    """{} for a deleted issue."""
-    try:
-        return reader.issue(org, issue_id)
-    except SentryError as e:
-        if e.status != 404:
-            raise
-        return {}
-
-
-def _candidates(intake: _Intake, reader, org: str, slug: str,
-                backlog: dict) -> dict[str, dict]:
+def _candidates(reader, org: str, slug: str, backlog: dict) -> dict[str, dict]:
     """The listed issues and the backlog ones no longer listed, by id."""
     found = {str(i["id"]): i for i in reader.list_issues(org, slug)}
     for issue_id in backlog.keys() - found.keys():
-        found[issue_id] = _backlog_issue(intake, reader, org, issue_id)
+        found[issue_id] = find_issue(reader, org, issue_id)
     # An id names a record file.
     return {i: issue for i, issue in found.items() if i.isdigit()}
 
@@ -362,7 +351,7 @@ def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:
     # Still pending after the resume: judging it again would change nothing.
     unfinished = set(intake.store.pending(org, slug))
     ready = {}
-    for issue_id, issue in _candidates(intake, reader, org, slug, backlog).items():
+    for issue_id, issue in _candidates(reader, org, slug, backlog).items():
         if not sentry_apply.eligible(issue, slug, backlog.get(issue_id), intake.edges.now()):
             intake.store.drop_backlog(org, issue_id)
             continue
@@ -372,11 +361,14 @@ def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:
     return sorted(ready, key=ready.get, reverse=True)[:CAP]
 
 
-def _prefetch(reader, org: str, issue_id: str) -> dict:
-    issue = reader.issue(org, issue_id)
-    return {"id": issue_id, "short": sentry_text.short_name(issue, issue_id),
-            "details": f"{sentry_text.facts(issue)}\n\n"
-                       f"{sentry_text.quoted(issue, reader.latest_event(org, issue_id))}"}
+def _prefetch(reader, org: str, ids: list[str]) -> list[dict]:
+    """What the session reads of each issue. One gone since it was chosen is
+    left out; the next run drops it from the backlog."""
+    found = {i: find_issue(reader, org, i) for i in ids}
+    return [{"id": i, "short": sentry_text.short_name(issue, i),
+             "details": f"{sentry_text.facts(issue)}\n\n"
+                        f"{sentry_text.quoted(issue, find_event(reader, org, i))}"}
+            for i, issue in found.items() if issue]
 
 
 def _open_issues(github, repo: str) -> list[dict]:
