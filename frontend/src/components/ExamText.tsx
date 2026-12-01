@@ -29,9 +29,10 @@ function splitFences(text: string): string[] {
   return [...parts, lines.slice(from).join('')]
 }
 
+/** Inline code has a line height of 1, so that a line with it is as tall as the others, whatever its font. */
 function InlineText({ text }: { text: string }) {
   return text.split(INLINE).map((part, i) => (i % 2   // text, code, text, …
-    ? <code key={i} className="rounded bg-surface box-decoration-clone px-0.75 py-px font-mono text-[0.8125em] font-normal ring ring-border">{part}</code>
+    ? <code key={i} className="rounded bg-surface box-decoration-clone px-0.75 py-px font-mono text-[0.8125em] leading-none font-normal ring ring-border">{part}</code>
     : part))
 }
 
