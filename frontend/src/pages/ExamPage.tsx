@@ -11,8 +11,9 @@ import {
 } from '../lib/examDraft'
 import { PRIMARY } from '../lib/controls'
 import { chip } from '../lib/tone'
-import { ACTION, CODE, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
+import { ACTION, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
 import { Chevron } from '../components/Chevron'
+import { Diff, ExamText } from '../components/ExamText'
 
 type Bypassing = { bypassed: string | null; toggle: (question: string) => void }
 
@@ -55,7 +56,7 @@ function QuestionCard({ q, n, attempt, help, kept = false, children }: {
         </Heading>
         <HelpBadge help={help} />
       </div>
-      <p id={promptId(id)} className="font-medium">{q.prompt}</p>
+      <ExamText id={promptId(id)} text={q.prompt} describedBy={id} className="font-medium" />
       {children}
     </li>
   )
@@ -111,13 +112,14 @@ function BypassButton({ bypassed, describedBy, onToggle }: { bypassed: boolean; 
   )
 }
 
-/** A graded question's explanation, the grader's feedback under it, and its hunk: each only where the result has it. */
-function Explained({ r }: { r: ExamResultQuestion }) {
+/** A graded question's explanation, the grader's feedback under it, and its hunk: each only where the result has it.
+ *  `heading` is the id of the question's heading. */
+function Explained({ r, heading }: { r: ExamResultQuestion; heading: string }) {
   return (
     <>
-      {r.explanation && <p>{r.explanation}</p>}
-      {r.feedback && <p className="text-sm">{r.feedback}</p>}
-      {r.hunk && <pre className={CODE}>{r.hunk}</pre>}
+      {r.explanation && <ExamText text={r.explanation} describedBy={heading} />}
+      {r.feedback && <ExamText text={r.feedback} describedBy={heading} className="text-sm" />}
+      {r.hunk && <Diff hunk={r.hunk} describedBy={heading} />}
     </>
   )
 }
@@ -149,20 +151,21 @@ function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
 function KeptQuestion({ q, n, r, chat, tipCap, chats }: {
   q: ExamQuestion; n: number; r: ExamResultQuestion | undefined; chat: ChatTarget; tipCap: number; chats: boolean
 }) {
+  const heading = headingId(chat.attempt, n)
   return (
     <QuestionCard q={q} n={n} attempt={chat.attempt} help={r ? r.help : openHelp(q)} kept>
-      {r && <Outcome r={r} />}
-      <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={headingId(chat.attempt, n)} />
+      {r && <Outcome r={r} heading={heading} />}
+      <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={heading} />
     </QuestionCard>
   )
 }
 
 /** A graded question's points (none for a bypassed one), then its explanation. */
-function Outcome({ r }: { r: ExamResultQuestion }) {
+function Outcome({ r, heading }: { r: ExamResultQuestion; heading: string }) {
   return (
     <>
       {r.points != null && <p className="text-sm text-ink-muted">{r.points} / 1</p>}
-      <Explained r={r} />
+      <Explained r={r} heading={heading} />
     </>
   )
 }

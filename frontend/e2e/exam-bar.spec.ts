@@ -145,6 +145,20 @@ test('chat closed shows the outline at 1280px, and the bar at 768px and 390px; c
   }
 })
 
+test('the progress button points right while its list is closed, and down while it is open', async ({ page }) => {
+  await openPage(page, open(8), 390, 844)
+  // where its arrow ends up, once it has turned
+  const arrow = () => progress(page).locator('svg').evaluate(async (svg) => {
+    await Promise.all(svg.getAnimations().map((turn) => turn.finished))
+    const { width, height } = svg.querySelector('path')!.getBoundingClientRect()
+    return width > height ? 'down' : 'right'
+  })
+  for (const points of ['right', 'down', 'right']) {
+    expect(await arrow()).toBe(points)
+    await progress(page).click()
+  }
+})
+
 test('on a short window, a long outline scrolls and Chat stays in view', async ({ page }) => {
   await openPage(page, open(8), 1280, 400)
   for (const to of [0, 500]) {

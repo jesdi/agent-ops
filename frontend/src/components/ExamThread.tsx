@@ -26,8 +26,11 @@ type Ask<B = TurnBody> = B extends unknown ? Omit<B, 'attempt' | 'head_sha'> : n
 /** The retry of one turn of a thread, or none where the thread no longer takes that kind of turn. */
 type RetryFor = (turn: Pick<ExamTurn, 'kind' | 'message'>) => (() => void) | undefined
 
-/** Code in a reply or a result: the console's monospace, wrapped so a long line never widens the page. */
-export const CODE = 'whitespace-pre-wrap wrap-anywhere rounded border border-border bg-surface p-2 font-mono text-xs'
+/** What every box of code looks like: the console's monospace, with a border. */
+export const CODE_BOX = 'rounded border border-border bg-surface font-mono text-xs'
+
+/** Code in a reply: it wraps, so a long line never widens the page. */
+const CODE = `whitespace-pre-wrap wrap-anywhere p-2 ${CODE_BOX}`
 
 /** The quote meant for this chat, or null. */
 function useQuoteFor(attempt: number, question: string | null) {

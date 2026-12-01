@@ -107,6 +107,8 @@ describe('exam page bypass', () => {
     expect(q6.getByText('bypassed')).toBeInTheDocument()
     expect(q6.queryByText(/\/ 1/)).not.toBeInTheDocument()
     expect(q6.getByText('Main can move between grading and merge.')).toBeInTheDocument()
-    expect(q6.getByText(/recheck_base\(sha\)/)).toHaveClass('font-mono')
+    const diff = q6.getByText(/recheck_base\(sha\)/).closest('pre')!
+    expect(diff).toHaveClass('font-mono')
+    expect(diff.textContent).toBe(hunk)
   })
 })

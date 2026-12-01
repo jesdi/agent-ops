@@ -3,7 +3,8 @@
 /* The one token system. Utilities: bg-surface, bg-surface-raised, text-ink,
    text-ink-muted, border-border, bg-surface-attention (Needs you zone), and
    {bg,text,border}-{running,waiting,failed,parked}-{bg,fg}.
-   Status hues mean state and nothing else: running, waiting on you, failed, parked. */
+   Status hues mean state and nothing else: running, waiting on you, failed, parked.
+   Diff lines have their own: {bg,text}-diff-{add,del}-{bg,fg}. */
 @theme {
   /* Tokens only: Tailwind's default palette is deleted, so a raw class such
      as bg-blue-500 generates nothing. */
@@ -27,6 +28,11 @@
   --color-failed-fg: #991b1b;
   --color-parked-bg: #ede9fe;
   --color-parked-fg: #5b21b6;
+
+  --color-diff-add-bg: #e3f5ea;
+  --color-diff-add-fg: #14532d;
+  --color-diff-del-bg: #fce9eb;
+  --color-diff-del-fg: #841f31;
 
   /* Modal scrim over the page. */
   --color-scrim: rgb(15 23 42 / 0.3);
@@ -65,6 +71,11 @@
     --color-failed-fg: #fca5a5;
     --color-parked-bg: #291f45;
     --color-parked-fg: #c4b5fd;
+
+    --color-diff-add-bg: #12291d;
+    --color-diff-add-fg: #a7ecc1;
+    --color-diff-del-bg: #34191e;
+    --color-diff-del-fg: #f9bac2;
 
     --color-scrim: rgb(0 0 0 / 0.6);
 

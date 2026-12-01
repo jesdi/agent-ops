@@ -6,7 +6,8 @@ import { examView, keptAttempt, keptQuestion, openExam, question, SHA } from '..
 import { openExamPage, store, submit, URL_PATH } from '../../test/examDraft'
 import { server } from '../../test/msw-server'
 
-// The open exam as question cards with their progress (exam-page-redesign requirements 1 and 2, and the headings of 14).
+// The open exam as question cards with their progress (exam-page-redesign requirements 1 and 2, and the headings of 14),
+// and its code and diffs (4 and 7).
 const choice = (id: string) => question({ id, type: 'choice', prompt: `Which one for ${id}?`, options: [`${id} first`, `${id} second`] })
 const text = (id: string) => question({ id, type: 'text', prompt: `Why ${id}?` })
 const five = [choice('q1'), text('q2'), choice('q3'), text('q4'), choice('q5')]
@@ -232,5 +233,109 @@ describe('exam page headings and ids', () => {
     await refresh(examView([], { attempt: 4, exam }))
     expect(radioNames()).toHaveLength(ids.length)
     expect(radioNames().filter((name) => names.includes(name))).toEqual([])
+  })
+})
+
+describe('exam text', () => {
+  const graded = (prompt: string, result: object) => examView([], { state: 'passed', exam: null, attempts: [
+    keptAttempt(1, [keptQuestion({ id: 'q1', type: 'text', prompt })], { passed: true, score: 0.5, max: 1, questions: [{ id: 'q1', concept: 'retry', points: 0.5, ...result }] }),
+  ] })
+  const F = '```'
+  // what it shows, if that isn't the text as written, its inline code and its code boxes
+  type Shown = { shown?: string; inline?: string[]; boxes?: string[] }
+
+  it.each<[string, string, Shown]>([
+    ['inline code', 'Does `retry()` or `stop()` run?', { shown: 'Does retry() or stop() run?', inline: ['retry()', 'stop()'] }],
+    ['spaces in inline code', 'a`  b  `c', { shown: 'a  b  c', inline: ['  b  '] }],
+    ['a backtick with no pair', 'A ` alone', {}],
+    ['a third backtick with no pair', '`a` and ` alone', { shown: 'a and ` alone', inline: ['a'] }],
+    ['a pair on two lines', 'one `two\nthree` four', {}],
+    ['nothing between backticks', 'a `` b', {}],
+    ['double backticks, with inline code after them', '``a`` ``b`c`` and `d`', { shown: '``a`` ``b`c`` and d', inline: ['d'] }],
+    ['other Markdown, HTML and spaces', '# h\n- a\n- b\n\n\n\n1. **c**  __init__\t_d_\n> | List<int> | <b>&amp;</b> <!-- e -->\n    f', {}],
+    ['blank lines and spaces at both ends', '\n\n  a  \n\n\n', {}],
+    ['an image and a link', '![x](https://example.com/x.png)\n[y](https://example.com/y) https://example.com/z', {}],
+    ['a fenced block, with the blank lines around and in it', `See:\n\n\n${F}ts\nconst a = \`b\`\n\n  c()\n\n${F}\n\n\nThen \`d\`.`,
+      { shown: 'See:\n\n\nconst a = `b`\n\n  c()\n\n\n\nThen d.', inline: ['d'], boxes: ['const a = `b`\n\n  c()\n\n'] }],
+    ['a fenced block with no blank line around it', `See:\n${F}\na\n${F}  \nThen`, { shown: 'See:\na\nThen', boxes: ['a\n'] }],
+    ['two fenced blocks in a row, then an empty one', `${F}\na\n${F}\n${F}c++\nb\n${F}\n${F}\n${F}`, { shown: 'a\nb\n', boxes: ['a\n', 'b\n', ''] }],
+    ['a fence that only names a language, in a block', `${F}\n${F}js\na\n${F}`, { shown: `${F}js\na\n`, boxes: [`${F}js\na\n`] }],
+    ['Windows line breaks', `See \`a\`:\r\n${F}js\r\nb\r\n${F}\r\nThen\r\n`, { shown: 'See a:\r\nb\r\nThen\r\n', inline: ['a'], boxes: ['b\r\n'] }],
+    ['an unclosed fence', `See:\n${F}js\nretry()\n\n- a`, {}],
+    ['an unclosed fence after a block', `${F}\na\n${F}\nb\n${F}\nc`, { shown: `a\nb\n${F}\nc`, boxes: ['a\n'] }],
+    ['a fence on one line', `${F}x${F}`, {}],
+    ['a fence after prose', `Run ${F}\nretry()\n${F}`, {}],
+    ['prose after the closing fence', `${F}\nretry()\n${F} then stop`, {}],
+    ['code after the opening fence', `${F}const a = 1\nretry()\n${F}`, {}],
+    ['longer and indented fences', `${F}\`\na\n${F}\`\n  ${F}\n  b\n  ${F}`, {}],
+  ])('shows %s the same in prompts, explanations and feedback', async (_, written, { shown = written, inline = [], boxes = [] }) => {
+    await openPage(graded(written, { explanation: written, feedback: written }), '0.5 / 1')
+    const card = screen.getByText('0.5 / 1').closest('li')!
+    const places = [...card.querySelectorAll('*')].filter((el) => el.textContent === shown && el.parentElement!.textContent !== shown)
+    expect(places).toHaveLength(3)
+    for (const place of places) {
+      const texts = (tag: string) => [...place.querySelectorAll(tag)].map((el) => el.textContent)
+      expect([texts('code'), texts('pre'), texts(':not(code, pre)')]).toEqual([inline, boxes, []])
+    }
+  })
+
+  it('names an open answer by its whole prompt, and shows its options as plain text', async () => {
+    const option = `Call \`retry()\` **now** [y](https://example.com/y)`
+    const prompt = 'Does `__init__` call\n__init__ or List<int>?'
+    await openPage(examView([question({ id: 'q1', type: 'choice', prompt, options: [option, 'b'] }), question({ id: 'q2', type: 'text', prompt })]), '0 of 2 ready')
+    const name = 'Does __init__ call\n__init__ or List<int>?'   // a browser makes the line break a space
+    expect(screen.getByRole('textbox', { name })).toBeInTheDocument()
+    expect(within(screen.getByRole('radiogroup', { name })).getByRole('radio', { name: option })).toBeInTheDocument()
+    expect(screen.getByText(option).children).toHaveLength(0)
+  })
+
+  it('puts a fenced block in a labelled box that can be focused, tied to its question, and not in a paragraph', async () => {
+    const block = `${F}\nretry()\n${F}`
+    await openPage(graded(block, { explanation: block, feedback: block }), '0.5 / 1')
+    const boxes = screen.getAllByRole('group', { name: 'Code' })
+    expect(boxes).toHaveLength(3)
+    for (const box of boxes) {
+      expect(box).toHaveAttribute('tabindex', '0')
+      expect(box).toHaveAccessibleDescription('Question 1 of attempt 1')
+      expect(box.closest('p')).toBeNull()
+    }
+  })
+
+  it.each<[string, string]>([
+    ['backticks with no pair', '`\n'.repeat(50_000)],
+    ['backticks that almost pair', '`a``'.repeat(50_000)],
+    ['one backtick before a long word', `\`${'a'.repeat(200_000)}\n`.repeat(2)],
+    ['fences that never close', '```js\n'.repeat(50_000)],
+    ['spaces after fences', `\`\`\`${' '.repeat(100_000)}x\n`.repeat(2)],
+  ])('is quick to read a long text with %s', async (_, prompt) => {
+    const started = performance.now()
+    await openPage(examView([question({ id: 'q1', type: 'text', prompt })]), '0 of 1 ready')
+    expect(performance.now() - started).toBeLessThan(1500)
+    expect(document.getElementById('question-1-1-prompt')!.textContent).toBe(prompt)
+  })
+
+  // each line's look: + added, - removed, or neither
+  it.each<[string, string, string]>([
+    ['a hunk', '@@ -1,3 +1,3 @@ def f():\n a\n-b\n+c\n\\ No newline at end of file', '..-+.'],
+    ['one that ends in a newline', '@@ -1 +1 @@\n-b\n+c\n', '.-+'],
+    ['blank lines in it and at its end', '@@ -1 +1 @@\n\n+\n-\n\n\n', '..+-..'],
+    ['file headers before @@, and a removed "-- comment" after it',
+      'diff --git a/x.sql b/x.sql\nindex 1..2 100644\n--- a/x.sql\n+++ b/x.sql\n@@ -1,2 +1,2 @@\n--- comment\n+++ counter\n a -b +c', '.....-+.'],
+    ['a second file after the first', '@@ -1 +1 @@\n-a\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n--- b\n+c\n@@ -9 +9 @@\n+d', '.-....-+.+'],
+    ['no @@ line', '--- comment\n+++ counter\n+a\n b\ndiff --git a/x b/x\n-c', '-++..-'],
+    ['@@ only inside a line', '-a @@\n+b', '-+'],
+    ['Windows line breaks, tabs and Markdown', '@@ -1 +1 @@\r\n-\t`a`  \r\n+<b>**c**</b>\r\n', '.-+'],
+    ['one line', '@@', '.'],
+    ['only a newline', '\n', '.'],
+  ])('colours only the added and removed lines of %s, and keeps its exact text', async (_, hunk, looks) => {
+    await openPage(graded('Why?', { hunk }), 'Why?')
+    const box = screen.getByRole('group', { name: 'Diff' })
+    expect(box.textContent).toBe(hunk)
+    expect(box).toHaveAttribute('tabindex', '0')
+    expect(box).toHaveAccessibleDescription('Question 1 of attempt 1')
+    const lines = [...box.querySelectorAll('span')]
+    expect(lines.map((line) => line.textContent).join('')).toBe(hunk)
+    expect(lines.map((line) => (line.matches('.bg-diff-add-bg.text-diff-add-fg') ? '+' : line.matches('.bg-diff-del-bg.text-diff-del-fg') ? '-' : '.')).join('')).toBe(looks)
+    expect(box.querySelectorAll('[class*="bg-diff"]')).toHaveLength(looks.replaceAll('.', '').length)
   })
 })
