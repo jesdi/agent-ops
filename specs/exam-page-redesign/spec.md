@@ -87,7 +87,7 @@ Terms:
     - generating after a fail adds "This will be a follow-up on the concepts you missed."
 
     No message promises how long something will take, or that a page that isn't polling will
-    update.
+    update. A state the page doesn't know has no message, and is not announced.
 11. **Failed refresh.** If a refresh fails after the exam has loaded, the page stays as it was,
     with its answers, unsent chat text and open threads. It adds "Couldn't refresh." and **Try
     again**. While the exam is open, it also says "Your answers are still here." A successful
@@ -124,7 +124,11 @@ Terms:
       Where no text on the page says the state, only they get "The exam is open." and, for a passed
       debt exam, "The results are ready."
     - If Clear or Try again goes away while it has focus, focus moves to the page's heading, or to the
-      message if the exam is gone.
+      message if the exam is gone. It also moves to the heading if the open exam goes away while focus
+      is on Submit or the area that holds it.
+    - If Tip, Send or Submit is disabled while it has focus, focus moves to the area that holds it, so
+      Escape still closes chat after Send. If an attempt or question becomes a closed row while focus
+      is in it, focus moves to that row, if it can be opened.
     - Keyboard focus is always visible. Opening general chat moves focus into it. Escape or its
       close button closes it and returns focus to the Chat button.
     - Text and its background have at least 4.5:1 contrast. Control borders and other non-text
