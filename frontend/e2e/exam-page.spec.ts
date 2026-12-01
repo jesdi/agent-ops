@@ -157,3 +157,148 @@ for (const [place, open] of Object.entries(THREADS)) {
     await expect(box).toHaveValue('And after that?')
   })
 }
+
+/** The page as it reads the exam again after a reload. */
+async function reload(page: Page) {
+  const read = page.waitForResponse(API)
+  await page.reload()
+  await (await read).finished()
+  await expect(page.getByText(Q1)).toBeVisible()
+}
+
+async function expectAnswersKept(page: Page) {
+  await kept(page.getByRole('radio', { name: 'The second scan is ignored' })).toBeChecked()
+  await kept(page.getByRole('textbox', { name: Q2 })).toHaveValue('It retries once')
+}
+
+test('a reload of the same exam keeps the answers', async ({ page }) => {
+  await page.route(API, served)
+  await page.goto(PAGE)
+  await page.getByRole('radio', { name: 'The second scan is ignored' }).check()
+  await page.getByRole('textbox', { name: Q2 }).fill('It retries once')
+  await expectAnswersKept(page)
+  await expect(page.getByRole('button', { name: 'Submit answers' })).toBeEnabled()
+
+  await reload(page)
+  await expectAnswersKept(page)
+})
+
+const RESTORED = 'Draft restored from this browser'
+const NEW_EXAM = "This is a new exam. Your earlier answers weren't carried over."
+
+async function expectEmpty(page: Page) {
+  for (const radio of await page.getByRole('radio').all()) await expect(radio).not.toBeChecked()
+  await expect(page.getByRole('textbox', { name: Q2 })).toHaveValue('')
+  await expect(page.getByRole('button', { name: 'Submit answers' })).toBeDisabled()
+}
+
+test('a restored draft says so, sends nothing, and stays until Clear; an unsent message is not in it', async ({ page }) => {
+  await page.route(API, served)
+  await page.goto(PAGE)
+  await fillIn(page)
+  await page.getByRole('radio', { name: 'It is stored twice' }).check()
+  const requests: string[] = []
+  page.on('request', (r) => requests.push(`${r.method()} ${r.url()} ${r.postData() ?? ''}`))
+
+  await reload(page)
+  await expect(page.getByRole('radio', { name: 'It is stored twice' })).toBeChecked()
+  await expect(page.getByRole('textbox', { name: Q2 })).toHaveValue('It retries once')
+  await expect(page.getByText(RESTORED, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Ask', exact: true }).first().click()
+  await expect(page.getByRole('textbox', { name: 'Message about this question' })).toHaveValue('')
+  expect(requests.filter((r) => !r.startsWith('GET ') || /retries|answers/i.test(r))).toEqual([])
+  expect(requests.filter((r) => r.includes('/api/exam/'))).toHaveLength(1)
+
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  await expectEmpty(page)
+  await expect(page.getByText(RESTORED)).toBeHidden()
+  await reload(page)
+  await expectEmpty(page)
+  await expect(page.getByText(RESTORED)).toBeHidden()
+})
+
+test('a draft is still there in a new tab, after the first one has closed', async ({ page, context }) => {
+  await context.route(API, served)
+  await page.goto(PAGE)
+  await page.getByRole('radio', { name: 'The second scan is ignored' }).check()
+  await page.getByRole('textbox', { name: Q2 }).fill('It retries once')
+  const tab = await context.newPage()
+  await page.close()
+
+  await tab.goto(PAGE)
+  await expect(tab.getByText(RESTORED)).toBeVisible()
+  await expectAnswersKept(tab)
+})
+
+test('a reload shows the answers the other tab saved last, and nothing changes until then', async ({ page: a, context }) => {
+  await context.route(API, served)
+  await a.goto(PAGE)
+  const b = await context.newPage()
+  await b.goto(PAGE)
+  await expect(b.getByText(Q1)).toBeVisible()
+  await a.getByRole('textbox', { name: Q2 }).fill('From tab A')
+  await b.getByRole('radio', { name: 'The second scan is ignored' }).check()
+  await b.getByRole('textbox', { name: Q2 }).fill('From tab B')
+
+  const read = a.waitForResponse(API)
+  await refresh(a)
+  await (await read).finished()
+  await expect(a.getByRole('textbox', { name: Q2 })).toHaveValue('From tab A')
+  await expect(a.getByRole('radio', { name: 'The second scan is ignored' })).not.toBeChecked()
+  await reload(a)
+  await expect(a.getByRole('textbox', { name: Q2 })).toHaveValue('From tab B')
+  await expect(a.getByRole('radio', { name: 'The second scan is ignored' })).toBeChecked()
+})
+
+test('a different exam deletes only the draft of its own PR, and says so', async ({ page }) => {
+  const exams: Record<string, object> = {}
+  for (const [repo, pr] of [['acme/parcel-tracker', 42], ['acme/parcel-tracker', 43], ['acme/billing', 42]] as const) {
+    exams[`/${repo}/${pr}`] = { ...view, repo, pr }
+  }
+  await page.route('**/api/exam/acme/*/*', (route) => route.fulfill({ json: exams[new URL(route.request().url()).pathname.replace('/api/exam', '')] }))
+  for (const path of Object.keys(exams)) {
+    await page.goto(`/exam${path}`)
+    await expect(page.getByText(Q1)).toBeVisible()
+    await expectEmpty(page)   // no draft of another PR
+    await page.getByRole('textbox', { name: Q2 }).fill(`An answer for ${path}`)
+  }
+
+  exams['/acme/parcel-tracker/42'] = { ...view, head_sha: '91be07d'.padEnd(40, '0') }
+  await page.goto(PAGE)
+  await expect(page.getByText(NEW_EXAM)).toBeVisible()
+  await expectEmpty(page)
+  await reload(page)
+  await expectEmpty(page)
+  await expect(page.getByText(NEW_EXAM)).toBeHidden()   // its draft is gone
+  for (const path of ['/acme/parcel-tracker/43', '/acme/billing/42']) {
+    await page.goto(`/exam${path}`)
+    await expect(page.getByText(RESTORED)).toBeVisible()
+    await expect(page.getByRole('textbox', { name: Q2 })).toHaveValue(`An answer for ${path}`)
+  }
+})
+
+const STORAGE: Record<string, string> = {
+  'reading localStorage throws': "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError') } })",
+  'it is full': "Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') }",
+  'the stored draft is not JSON': "localStorage.setItem('agent-ops:exam-draft:v1:acme/parcel-tracker#42', '{')",
+}
+for (const [failure, script] of Object.entries(STORAGE)) {
+  test(`the exam works, with no error, when ${failure}`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    const sent: unknown[] = []
+    await page.addInitScript(script)
+    await page.route(API, served)
+    await page.route(`${API}/answers`, (route) => {
+      sent.push(route.request().postDataJSON())
+      return route.fulfill({ status: 202, json: { ...view, state: 'grading', exam: null } })
+    })
+    await page.goto(PAGE)
+    await fillIn(page)
+    await expectKept(page)
+    await page.getByRole('button', { name: 'Submit answers' }).click()
+    await expect(page.getByText('Grading your answers…')).toBeVisible()
+    expect(sent).toEqual([{ attempt: 1, head_sha: SHA, answers: { q1: 1, q2: 'It retries once' } }])
+    expect(errors).toEqual([])
+  })
+}

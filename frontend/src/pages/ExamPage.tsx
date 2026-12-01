@@ -1,10 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
-import { examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, type Answers, type ExamIdentity } from '../lib/examDraft'
+import {
+  answerTo, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, validAnswers,
+  type Answers, type Draft, type ExamIdentity, type StoredDraft,
+} from '../lib/examDraft'
 import { chip } from '../lib/tone'
 import { CODE, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
 
@@ -147,16 +150,21 @@ function Attempts({ data }: { data: ExamView }) {
 }
 
 function isAnswered(questions: ExamQuestion[], answers: Answers, bypassed: string | null) {
-  return questions.every((q) => q.id === bypassed || isAnswer(answers[q.id]))
+  return questions.every((q) => q.id === bypassed || isAnswer(answerTo(answers, q.id)))
 }
 
 type OpenExam = NonNullable<ExamView['exam']>
 
-/** The open exam's unsent answers, and whether that exam took the place of one that had some. */
-type Unsent = { answers: Answers; replaced: boolean; onAnswer: (question: string, answer: number | string) => void }
+/** What became of unsent answers: the open exam took the place of one that had some, or its own came from a stored draft. */
+type AnswersNotice = 'replaced' | 'restored' | null
 
-/** The exam that was open last, as `Unsent` has it. */
-type Held = { exam: ExamIdentity; answers: Answers; replaced: boolean }
+/** The open exam's unsent answers. */
+type Unsent = {
+  answers: Answers; notice: AnswersNotice; onAnswer: (question: string, answer: number | string) => void; clear: () => void
+}
+
+/** The unsent answers to the exam that was open last. */
+type Held = Draft & { notice: AnswersNotice }
 
 /** What the page holds after it reads `data`. Submitted answers are no longer unsent. Otherwise it keeps what it has until a
  *  different exam is open, as the same one may open again. */
@@ -167,22 +175,50 @@ function heldAfter(before: Held | null, data: ExamView): Held | null {
 
 /** `held` if it is for `exam`, the one now open; otherwise no answers. */
 function heldFor(held: Held | null, exam: ExamIdentity): Held {
-  if (held && identityKey(held.exam) === identityKey(exam)) return held
-  return { exam, answers: {}, replaced: held !== null && hasAnswers(held.answers) }
+  if (held && sameExam(held.exam, exam)) return held
+  return { exam, answers: {}, notice: held && hasAnswers(held.answers) ? 'replaced' : null }
+}
+
+/** What the page holds for `exam`, the first one open in this visit, when `draft` is stored. */
+function heldFrom(draft: StoredDraft, exam: ExamIdentity): Held {
+  if (!sameExam(draft.exam, exam)) return { exam, answers: {}, notice: 'replaced' }
+  const answers = validAnswers(draft)
+  return { exam, answers, notice: hasAnswers(answers) ? 'restored' : null }
+}
+
+/** Checks the stored draft, a second copy of the answers, after each read (`readAt`) that has an exam open: another tab can
+ *  change it between two reads of the same view. The first such read also restores it, before the page is painted. */
+function useStoredDraft(held: Held | null, setHeld: (held: Held) => void, data: ExamView | undefined, readAt: number) {
+  const opened = useRef(false)
+  const check = useEffectEvent(() => {
+    if (!data?.exam || !held) return
+    const draft = checkDraft(held)
+    if (draft && !opened.current) setHeld(heldFrom(draft, held.exam))
+    opened.current = true
+  })
+  useLayoutEffect(() => check(), [data, readAt])
 }
 
 /** The unsent answers of this visit, which belong to one exam. Each view this visit reads (`data`, none until its first) is
- *  checked once, in the render that first has it, so no form shows another exam's answers. */
-function useUnsent(data: ExamView | undefined): Unsent {
+ *  checked once, in the render that first has it, so no form shows another exam's answers. Each change is saved at once. */
+function useUnsent(data: ExamView | undefined, readAt: number): Unsent {
   const [held, setHeld] = useState<Held | null>(null)
   const [checked, setChecked] = useState<ExamView>()
   if (data && data !== checked) {
     setChecked(data)
     setHeld(heldAfter(held, data))
   }
+  useStoredDraft(held, setHeld, data, readAt)
+  const { answers, notice }: Omit<Held, 'exam'> = held ?? { answers: {}, notice: null }
+  const change = (to: Partial<Held>) => {
+    if (!held) return
+    setHeld({ ...held, ...to })
+    saveDraft({ ...held, ...to })
+  }
   return {
-    answers: held?.answers ?? {}, replaced: held?.replaced ?? false,
-    onAnswer: (question, answer) => setHeld((h) => h && { ...h, answers: { ...h.answers, [question]: answer } }),
+    answers, notice,
+    onAnswer: (question, answer) => change({ answers: { ...answers, [question]: answer } }),
+    clear: () => change({ answers: {}, notice: null }),
   }
 }
 
@@ -196,7 +232,7 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
       <ol className="space-y-6">
         {exam.questions.map((q) => (
           <Question key={q.id} q={q} bypassing={bypassing} chat={chat} tipCap={data.tip_cap} chats={exam.chat}
-            value={answers[q.id]} onChange={(v) => onAnswer(q.id, v)} />
+            value={answerTo(answers, q.id)} onChange={(v) => onAnswer(q.id, v)} />
         ))}
       </ol>
       <button type="submit" disabled={!ready} className="rounded border px-4 py-2 disabled:opacity-50">Submit answers</button>
@@ -212,9 +248,12 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
   const [changed, setChanged] = useState(false)
   const key = queryKeys.exam(owner, name, pr)
   const submit = useMutation({
-    mutationFn: (answers: Answers) => api.answerExam(owner, name, pr, { attempt: data!.attempt, head_sha: data!.head_sha!, answers }),
+    mutationFn: ({ exam: { attempt, head_sha }, answers }: Draft) => api.answerExam(owner, name, pr, { attempt, head_sha, answers }),
     onMutate: () => setChanged(false),
-    onSuccess: (r) => queryClient.setQueryData<ExamView>(key, r),
+    onSuccess: (r, sent) => {
+      deleteDraft(sent.exam)   // the exam that was sent: another one can be open by now
+      queryClient.setQueryData<ExamView>(key, r)
+    },
     onError: (e) => {
       if (isStatus(e, 409)) {
         setChanged(true)
@@ -234,7 +273,10 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
     const on = data!.bypassed !== question
     if (!on || window.confirm('Bypass this question? It will not count toward your score.')) bypass.mutate({ on, question })
   }
-  return { changed, error, pending: submit.isPending, submit: (a) => submit.mutate(a), bypassing: { bypassed: data?.bypassed ?? null, toggle } }
+  return {
+    changed, error, pending: submit.isPending, submit: (answers) => submit.mutate({ exam: examIdentity(data!, data!.exam!), answers }),
+    bypassing: { bypassed: data?.bypassed ?? null, toggle },
+  }
 }
 
 type ViewProps = { data: ExamView; answer: Answering; unsent: Unsent }
@@ -291,16 +333,27 @@ function RefreshFailed({ open, again }: { open: boolean; again: () => void }) {
   )
 }
 
-/** Shown while the exam that replaced one with unsent answers is open. */
-function NewExam({ open, unsent }: { open: boolean; unsent: Unsent }) {
-  return open && unsent.replaced && <p role="status">This is a new exam. Your earlier answers weren't carried over.</p>
+function DraftRestored({ clear }: { clear: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="status">Draft restored from this browser</p>
+      <button type="button" onClick={clear} className="rounded border px-2 py-1 text-sm">Clear</button>
+    </div>
+  )
+}
+
+/** What became of unsent answers, while the exam is open. */
+function UnsentNotice({ open, unsent: { notice, clear } }: { open: boolean; unsent: Unsent }) {
+  if (!open) return null
+  if (notice === 'restored') return <DraftRestored clear={clear} />
+  return notice && <p role="status">This is a new exam. Your earlier answers weren't carried over.</p>
 }
 
 function Notices({ data: { debt, state }, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
   return (
     <>
       {refresh.failed && <RefreshFailed open={state === 'open'} again={refresh.again} />}
-      <NewExam open={state === 'open'} unsent={unsent} />
+      <UnsentNotice open={state === 'open'} unsent={unsent} />
       {debt && <p className="font-medium">Debt exam</p>}
       {answer.changed && !refresh.failed && <p role="alert">The exam has changed; it was reloaded.</p>}
       {answer.error && <p role="alert" className="text-failed-fg">{answer.error}</p>}
@@ -383,7 +436,7 @@ function ExamVisit({ owner, name, pr }: { owner: string; name: string; pr: strin
   const { exam, loaded } = useExam(owner, name, pr)
   const data = loaded ? exam.data : undefined
   const answer = useAnswerExam(owner, name, pr, exam.data)
-  const unsent = useUnsent(data)
+  const unsent = useUnsent(data, exam.dataUpdatedAt)
   if (!loaded && exam.isError && exam.isFetchedAfterMount) {
     return <ExamError error={exam.error} exam={`${owner}/${name}#${pr}`} last={exam.data} />
   }
