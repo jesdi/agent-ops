@@ -153,6 +153,15 @@ for (const width of [1280, 390]) {
     await expect(row(page)).not.toBeFocused()
   })
 
+  test(`focus in a question that grading gives full marks goes to its new row, at ${width}px`, async ({ page }) => {
+    const { show } = await openPage(page, view('grading', 1, [{ ...graded(1), result: null }]), width)
+    await item(page, 2).getByRole('button', { name: 'Ask', exact: true }).focus()
+    await show(view('passed', 1, [graded(1, { passed: true })]))
+    await expect(item(page, 2).locator('summary')).toBeFocused()
+    await expect(item(page, 2).locator('summary')).toBeInViewport({ ratio: 1 })
+    await expect(item(page, 2).locator('summary')).toHaveCSS('outline-style', 'solid')
+  })
+
   test(`focus on each row and in an open one is clear of the bar, at ${width}px`, async ({ page }) => {
     await openPage(page, followUp(...[1, 2, 3].map((n) => graded(n))), width)
     for (const n of [1, 2, 3]) await expectClosed(page, n)

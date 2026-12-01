@@ -92,12 +92,12 @@ function QuestionHead({ n, attempt, help, r, as: Heading = 'h2' }: {
 }
 
 /** Question `n` of an attempt, as a card: its head, then its prompt. A submitted one is `kept`. */
-function QuestionCard({ q, n, attempt, help, r, kept = false, children }: {
-  q: ExamQuestion; n: number; attempt: number; help: Help | undefined; r?: ExamResultQuestion; kept?: boolean; children: ReactNode
+function QuestionCard({ ref, q, n, attempt, help, r, kept = false, children }: {
+  ref?: Ref<HTMLLIElement>; q: ExamQuestion; n: number; attempt: number; help: Help | undefined; r?: ExamResultQuestion; kept?: boolean; children: ReactNode
 }) {
   const id = headingId(attempt, n)
   return (
-    <li className="flex flex-col gap-4 wrap-anywhere rounded-lg border border-border bg-surface-raised p-4 @3xl:p-6" {...quotes(attempt, q.id)}>
+    <li ref={ref} className="flex flex-col gap-4 wrap-anywhere rounded-lg border border-border bg-surface-raised p-4 @3xl:p-6" {...quotes(attempt, q.id)}>
       <QuestionHead n={n} attempt={attempt} help={help} r={r} as={kept ? 'h3' : 'h2'} />
       <ExamText id={promptId(id)} text={q.prompt} describedBy={id} className="font-medium" />
       {children}
@@ -311,11 +311,19 @@ function KeptThread({ q, n, chat, tipCap, chats }: Kept) {
   return <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={headingId(chat.attempt, n)} />
 }
 
-/** A submitted question as a card: its help (the flags sealed at submit once graded), its points, why, and its thread. */
+/** A submitted question as a card: its help (the flags sealed at submit once graded), its points, why, and its thread.
+ *  If focus is in it when grading replaces it with a row, focus moves to the row, which is there once this render ends. */
 function KeptQuestion(kept: Kept) {
   const { q, n, r, chat: { attempt } } = kept
+  const card = useRef<HTMLLIElement>(null)
+  useLayoutEffect(() => {
+    const el = card.current!
+    return () => {
+      if (el.contains(document.activeElement)) queueMicrotask(() => document.getElementById(headingId(attempt, n))?.closest('summary')?.focus())
+    }
+  }, [attempt, n])
   return (
-    <QuestionCard q={q} n={n} attempt={attempt} help={r ? r.help : openHelp(q)} r={r} kept>
+    <QuestionCard ref={card} q={q} n={n} attempt={attempt} help={r ? r.help : openHelp(q)} r={r} kept>
       {r && <Explained r={r} heading={headingId(attempt, n)} />}
       <KeptThread {...kept} />
     </QuestionCard>
