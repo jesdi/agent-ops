@@ -275,3 +275,13 @@ test('a selection in an open row is quoted, its top gives no quote, and closing 
   await expect(drawer).toBeHidden()
   expect(await isOpen(page, 1)).toBe(true)
 })
+
+test('a card with no Ask ends at its last part, and a thread with no Ask is as far from the part above it as the others', async ({ page }) => {
+  await openPage(page, view([{ ...attempt(1, true), chat: false, questions: questions().map((q, i) => (i === 1 ? { ...q, thread: [turn({})] } : q)) }]))
+  const diff = (n: number) => item(page, n).getByRole('group', { name: 'Diff' })
+  const box = async (of: Locator) => (await of.boundingBox())!
+  const [last, card] = [await box(diff(4)), await box(item(page, 4))]
+  expect(card.y + card.height - last.y - last.height).toBe(24 + 1)   // its padding and border
+  const [above, thread] = [await box(diff(2)), await box(item(page, 2).getByText('Which scan?').locator('..'))]
+  expect(thread.y - above.y - above.height).toBe(16)
+})

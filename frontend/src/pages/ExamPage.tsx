@@ -97,7 +97,7 @@ function QuestionCard({ q, n, attempt, help, r, kept = false, children }: {
 }) {
   const id = headingId(attempt, n)
   return (
-    <li className="space-y-4 wrap-anywhere rounded-lg border border-border bg-surface-raised p-4 @3xl:p-6" {...quotes(attempt, q.id)}>
+    <li className="flex flex-col gap-4 wrap-anywhere rounded-lg border border-border bg-surface-raised p-4 @3xl:p-6" {...quotes(attempt, q.id)}>
       <QuestionHead n={n} attempt={attempt} help={help} r={r} as={kept ? 'h3' : 'h2'} />
       <ExamText id={promptId(id)} text={q.prompt} describedBy={id} className="font-medium" />
       {children}

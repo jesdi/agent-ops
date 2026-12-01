@@ -195,8 +195,8 @@ export function ExamThread({ q, draft, target, tipCap, chat, describedBy, childr
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-2">
+    <div className="space-y-2 has-[>:only-child:empty]:hidden">
+      <div className="flex flex-wrap gap-2 empty:hidden">
         <TipButton q={q} tipCap={tipCap} chat={thread} draft={draft} describedBy={describedBy} />
         {chat && <button type="button" aria-describedby={describedBy} aria-expanded={asking} onClick={() => setAsking((a) => !a)} className={ACTION}>Ask</button>}
         {children}
