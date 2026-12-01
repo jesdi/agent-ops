@@ -6,7 +6,7 @@ import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, ty
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
 import {
-  answerTo, attemptKey, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, validAnswers,
+  answerTo, attemptKey, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, standingOf, validAnswers,
   type Answers, type Draft, type ExamIdentity, type StoredDraft,
 } from '../lib/examDraft'
 import { chip } from '../lib/tone'
@@ -470,6 +470,7 @@ type AnswersNotice = 'replaced' | 'restored' | null
 /** The open exam's unsent answers. */
 type Unsent = {
   answers: Answers; notice: AnswersNotice; onAnswer: (question: string, answer: number | string) => void; clear: () => void
+  onTaken: (exam: ExamIdentity) => void
 }
 
 /** The unsent answers to the exam that was open last. */
@@ -530,6 +531,7 @@ function useUnsent(data: ExamView | undefined, readAt: number): Unsent {
     answers, notice,
     onAnswer: (question, answer) => change({ answers: { ...answers, [question]: answer } }),
     clear: () => change({ answers: {}, notice: null }),
+    onTaken: (exam) => setHeld((now) => (now && sameExam(now.exam, exam) ? null : now)),
   }
 }
 
@@ -558,17 +560,23 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
 
 type Answering = { changed: boolean; error: string | null; pending: boolean; submit: (a: Answers) => void; bypassing: Bypassing }
 
-/** Shows the exam as the 202 returns it. A read that started before that can be older, so it is dropped, and a new one takes
- *  its place: it can be the first one of a newer visit, which waits for it. */
-async function showAccepted(queryClient: QueryClient, key: QueryKey, accepted: ExamView) {
+/** Shows the exam as the 202 for `sent` returns it, only while `sent` is the open exam. Once the last read has moved on from
+ *  it, the 202 can be the older view, so the exam is read again instead. Returns whether it is shown. A read that started
+ *  before the 202 can be older too, so it is dropped, and a new one takes its place: it can be the first one of a newer
+ *  visit, which waits for it. */
+async function showAccepted(queryClient: QueryClient, key: QueryKey, sent: ExamIdentity, accepted: ExamView) {
   const reading = queryClient.getQueryState(key)?.fetchStatus !== 'idle'
   await queryClient.cancelQueries({ queryKey: key })   // a read too far along to be cancelled sets its view before this ends
-  queryClient.setQueryData<ExamView>(key, accepted)
-  if (reading) void queryClient.invalidateQueries({ queryKey: key })
+  const last = queryClient.getQueryData<ExamView>(key)
+  const shown = !last || standingOf(sent, last) === 'same'
+  if (shown) queryClient.setQueryData<ExamView>(key, accepted)
+  if (reading || !shown) void queryClient.invalidateQueries({ queryKey: key })
+  return shown
 }
 
-/** Submits the open attempt: the answer is the exam as it now reads, grading. A 409 means the exam changed, so it is reloaded. */
-function useAnswerExam(owner: string, name: string, pr: string, data: ExamView | undefined): Answering {
+/** Submits the open attempt: the answer is the exam as it now reads, grading. A 409 means the exam changed, so it is reloaded.
+ *  `onTaken` is told of an exam whose 202 is not shown, as its answers are no longer unsent. */
+function useAnswerExam(owner: string, name: string, pr: string, data: ExamView | undefined, onTaken: Unsent['onTaken']): Answering {
   const queryClient = useQueryClient()
   const [changed, setChanged] = useState(false)
   const key = queryKeys.exam(owner, name, pr)
@@ -578,9 +586,9 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
     mutationKey: key,
     mutationFn: ({ exam: { attempt, head_sha }, answers }: Draft) => api.answerExam(owner, name, pr, { attempt, head_sha, answers }),
     onMutate: () => setChanged(false),
-    onSuccess: (r, sent) => {
-      deleteDraft(sent.exam)   // the exam that was sent: another one can be open by now
-      return showAccepted(queryClient, key, r)
+    onSuccess: async (r, { exam }) => {
+      deleteDraft(exam)   // the exam that was sent: another one can be open by now
+      if (!await showAccepted(queryClient, key, exam, r)) onTaken(exam)
     },
     onError: (e) => {
       if (isStatus(e, 409)) {
@@ -896,8 +904,8 @@ export function ExamPage() {
 function ExamVisit({ owner, name, pr }: { owner: string; name: string; pr: string }) {
   const { exam, loaded } = useExam(owner, name, pr)
   const data = loaded ? exam.data : undefined
-  const answer = useAnswerExam(owner, name, pr, exam.data)
   const unsent = useUnsent(data, exam.dataUpdatedAt)
+  const answer = useAnswerExam(owner, name, pr, exam.data, unsent.onTaken)
   const error = !loaded && exam.isFetchedAfterMount ? exam.error : null
   return (
     <ExamBody data={data} unloaded={{ error, exam: `${owner}/${name}#${pr}`, last: exam.data }} answer={answer} unsent={unsent}

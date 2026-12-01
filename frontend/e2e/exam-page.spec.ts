@@ -371,6 +371,77 @@ test('a read that started before the 202 and ends after it leaves the page on gr
   await expectFollowUp(page)
 })
 
+const newHead = { ...view, head_sha: '91be07d'.padEnd(40, '0'), detail: 'attempt 1, on the new head' }   // the same attempt and questions
+const MOVED: Record<string, object> = { 'open on a new head': newHead, 'generating on a new head': { ...newHead, state: 'generating', exam: null } }
+for (const [moved, next] of Object.entries(MOVED)) {
+  test(`a 202 that comes once the exam is ${moved} does not replace it, and no newer answer is lost`, async ({ page }) => {
+    const [sent, accepted, newer] = [gate(), gate(), gate()]
+    let current: object = view
+    let held = false
+    let reads = 0
+    await page.route(API, async (route) => {
+      reads += 1
+      if (held) await newer.opened
+      return route.fulfill({ json: current })
+    })
+    await page.route(`${API}/answers`, async (route) => {
+      sent.open()
+      await accepted.opened
+      return route.fulfill({ status: 202, json: grading })
+    })
+    await page.goto(PAGE)
+    await page.getByRole('radio', { name: 'It is stored twice' }).check()
+    await page.getByRole('textbox', { name: Q2 }).fill('An answer for the old head')
+    await page.getByRole('button', { name: 'Submit answers' }).click()
+    await sent.opened
+    current = next
+    await refresh(page)
+    if (next === newHead) {
+      await expect(page.getByText('Head 91be07d')).toBeVisible()
+      await expect(page.getByRole('textbox', { name: Q2 })).toHaveValue('')
+      await expect(page.getByRole('radio', { name: 'It is stored twice' })).not.toBeChecked()
+      await page.getByRole('radio', { name: 'The second scan is ignored' }).check()
+      await page.getByRole('textbox', { name: Q2 }).fill('It retries once')
+    } else {
+      await expect(page.getByText('Generating the exam…')).toBeVisible()
+    }
+    const expectKept = async () => {
+      await expect(page.getByText('Grading your answers…')).toBeHidden()
+      if (next === newHead) {
+        await expectAnswersKept(page)
+        expect(await draft(page)).toContain('It retries once')
+      } else {
+        await expect(page.getByText('Generating the exam…')).toBeVisible()
+        expect(await draft(page)).toBeNull()
+      }
+    }
+
+    const before = reads
+    held = true   // so the read that follows the 202 can't hide what the 202 showed
+    const response = page.waitForResponse(`${API}/answers`)
+    accepted.open()
+    await response
+    await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(before)
+    if (next !== newHead) await expect.poll(() => draft(page)).toBeNull()   // the 202 is in: a poll can be what reads the exam
+    await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+    await expectKept()
+    held = false
+    newer.open()
+    await expect(page.getByRole('main')).toBeVisible()
+    await expectKept()
+    if (next !== newHead) {
+      current = newHead
+      await expect(page.getByRole('button', { name: 'Submit answers' })).toBeVisible({ timeout: 10_000 })
+      await expectEmpty(page)
+      await expect(page.getByText(NEW_EXAM)).toBeHidden()   // the old answers were taken
+      return
+    }
+    await page.reload()
+    await expectAnswersKept(page)
+    await expect(page.getByText(RESTORED)).toBeVisible()
+  })
+}
+
 const STORAGE: Record<string, string> = {
   'reading localStorage throws': "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError') } })",
   'it is full': "Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') }",

@@ -33,6 +33,14 @@ export const attemptKey = ({ attempt, questions }: ExamAttempt) => submittedKey(
 export const isSubmitted = ({ attempt, questions }: ExamIdentity, data: ExamView) =>
   data.attempts.some((a) => attemptKey(a) === submittedKey(attempt, questions))
 
+/** What `data` says of the answers to an exam: the first rule that applies. They are submitted; or, if an exam is open, it
+ *  is the same one or a different one; otherwise they wait, as the same one may open again. */
+export function standingOf(exam: ExamIdentity, data: ExamView): 'submitted' | 'same' | 'different' | 'waiting' {
+  if (isSubmitted(exam, data)) return 'submitted'
+  if (!data.exam) return 'waiting'
+  return sameExam(exam, examIdentity(data, data.exam)) ? 'same' : 'different'
+}
+
 /** Whether a question is answered: an option is chosen, or text is typed. */
 export const isAnswer = (answer: number | string | undefined) => answer !== undefined && answer !== ''
 

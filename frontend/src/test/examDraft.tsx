@@ -20,7 +20,7 @@ export const open = examView([q1, q2])
 export async function openExamPage(first = (): Response => HttpResponse.json(open), shown: string | RegExp = q1.prompt) {
   const api = { respond: first, reads: 0 }
   server.use(http.get(URL_PATH, () => { api.reads += 1; return api.respond() }))
-  renderWithProviders(<>
+  const { queryClient } = renderWithProviders(<>
     <Link to="/exam/jesdi/general-skills/240">this PR</Link>
     <Link to="/exam/jesdi/general-skills/241">other PR</Link>
     <Routes><Route path="/exam/:owner/:name/:pr" element={<ExamPage />} /></Routes>
@@ -34,7 +34,7 @@ export async function openExamPage(first = (): Response => HttpResponse.json(ope
     await waitFor(() => expect(api.reads).toBe(reads + 1))
     await act(() => new Promise((r) => setTimeout(r, 50)))
   }
-  return { api, refreshWith, refresh: (view: JsonBodyType) => refreshWith(() => HttpResponse.json(view)) }
+  return { api, queryClient, refreshWith, refresh: (view: JsonBodyType) => refreshWith(() => HttpResponse.json(view)) }
 }
 
 export const answerBox = () => screen.getByRole('textbox', { name: q2.prompt })

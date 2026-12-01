@@ -2,9 +2,9 @@ import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { keptAttempt, keptQuestion, openExam } from '../../test/exam'
+import { examView, keptAttempt, keptQuestion, openExam } from '../../test/exam'
 import {
-  URL_PATH, q1, q2, open, openExamPage, submit, answerAll, expectAnswers, expectEmpty,
+  URL_PATH, q1, q2, open, openExamPage, answerBox, submit, answerAll, expectAnswers, expectEmpty,
   expectNotice, expectNoNotice, RESTORED, ANSWERS, draftOf, store, stored, expectNotRestored,
 } from '../../test/examDraft'
 import { server } from '../../test/msw-server'
@@ -310,4 +310,125 @@ describe('a read that started before the 202 and ends after it', () => {
     })
     expectGrading()
   })
+})
+
+describe('a 202 that comes once the page has moved on from the exam that was sent', () => {
+  const newHead = { ...open, head_sha: 'b'.repeat(40), detail: 'attempt 1, on the new head' }   // the same attempt and questions
+  const restarted = examView([{ ...q1, options: [...q1.options].reverse() }, q2])
+  const generating = { ...newHead, exam: null, state: 'generating' }
+  const pause = () => act(() => new Promise((r) => setTimeout(r, 50)))
+  let sent = later<Response>()
+  beforeEach(() => {
+    sent = later<Response>()
+    server.use(http.post(`${URL_PATH}/answers`, () => sent.promise))
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  /** Submits the first exam, then moves on to `next`; `accept` brings the 202, and holds the read it starts until `read`. */
+  async function moveOn(next: JsonBodyType) {
+    const { api, refresh } = await openExamPage()
+    await answerAll()
+    await userEvent.click(submit())
+    await refresh(next)
+    const held = later<Response>()
+    return {
+      api, refresh,
+      accept: async () => {
+        server.use(http.get(URL_PATH, () => { api.reads += 1; return held.promise }))
+        sent.give(HttpResponse.json(grading, { status: 202 }))
+        await pause()
+        expect(screen.queryByText('Grading your answers…')).not.toBeInTheDocument()
+        expect(api.reads).toBe(3)
+      },
+      read: async (view: JsonBodyType) => {
+        held.give(HttpResponse.json(view))
+        await pause()
+        server.use(http.get(URL_PATH, () => { api.reads += 1; return api.respond() }))
+      },
+    }
+  }
+
+  it.each([
+    ['another head, with the same attempt and questions', newHead, 'the merge SHA', draftOf(ANSWERS, { head_sha: newHead.head_sha })],
+    ['a restart, with the same attempt and head', restarted, 'the merge SHA',
+      draftOf({ ...ANSWERS, q1: 0 }, { questions: [['q1', 'choice', q1.prompt, [...q1.options].reverse()], ['q2', 'text', q2.prompt, null]] })],
+  ])('keeps the answers and the draft of the one now open on %s, and reads the exam again', async (_, next, option, draft) => {
+    const { accept, read } = await moveOn(next)
+    expect(answerBox()).toHaveValue('')
+    screen.getAllByRole('radio').forEach((radio) => expect(radio).not.toBeChecked())
+    await answerAll()
+    const box = answerBox()
+    const expectKept = () => {
+      expect(screen.getByRole('radio', { name: option })).toBeChecked()
+      expect(answerBox()).toBe(box)   // the form did not remount
+      expect(box).toHaveValue('Because main may have moved.')
+      expect(submit()).toBeEnabled()
+      expect(stored()).toEqual(draft)
+    }
+    await accept()
+    expectKept()
+    await read({ ...next, detail: 'attempt 1, read again' })
+    expectKept()
+  })
+
+  it('does not replace an exam that is generated on the new head, where the answers that were taken need no notice', async () => {
+    const { accept, read, refresh } = await moveOn(generating)
+    expect(stored()).toEqual(draftOf(ANSWERS))
+    await accept()
+    expect(screen.getByText('Generating the exam…')).toBeInTheDocument()
+    expect(localStorage).toHaveLength(0)
+    await read({ ...generating, detail: 'read again' })
+    expect(screen.getByText('Generating the exam…')).toBeInTheDocument()
+    await refresh(newHead)
+    expectEmpty()
+    expectNoNotice()
+  })
+
+  it('does not bring back a grading that has ended, and the follow-up is empty, with no notice', async () => {
+    const failed = { ...grading.attempts[0]!, result: { passed: false, score: 0, max: 2, questions: [] } }
+    const { accept, read } = await moveOn({ ...grading, state: 'generating', attempts: [failed] })
+    await accept()
+    expect(screen.getByText('Generating the exam…')).toBeInTheDocument()
+    await read({ ...open, attempt: 2, attempts: [failed] })
+    expectEmpty()
+    expectNoNotice()
+    expect(localStorage).toHaveLength(0)
+  })
+
+  // Both responses can be here already, and a read can ignore its abort signal, so a read can also end while it is cancelled:
+  it('never replaces the new head, at each step between the read that brings it and the 202', async () => {
+    const orders = new Set<string | undefined>()
+    for (const steps of Array.from({ length: 31 }, (_, i) => i - 15)) {
+      const { queryClient } = await openExamPage()
+      const heads: string[] = []
+      queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === 'updated' && event.action.type === 'success') heads.push((event.query.state.data as typeof open).head_sha[0]!)
+      })
+      await answerAll()
+      const [newer, accepted] = [later<unknown>(), later<unknown>()]
+      const bodies = [newer.promise]
+      const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+        const json = () => (init?.method === 'POST' ? accepted.promise : bodies.shift() ?? Promise.resolve(newHead))
+        return { ok: true, json } as Response
+      })
+      act(() => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })) })
+      await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1))
+      await userEvent.click(submit())
+      const give = [() => newer.give(newHead), () => accepted.give(grading)]
+      if (steps > 0) give.reverse()
+      await act(async () => {
+        give[0]!()
+        for (let i = 0; i < Math.abs(steps); i += 1) await Promise.resolve()
+        give[1]!()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      expect(heads.join(''), `${steps} steps`).toMatch(/^a*b+$/)
+      orders.add(heads[0])
+      expectEmpty()
+      expect(localStorage).toHaveLength(0)
+      cleanup()
+      vi.restoreAllMocks()
+    }
+    expect(orders).toEqual(new Set(['a', 'b']))   // the 202 came first, or the new head did
+  }, 30000)
 })
