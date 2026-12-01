@@ -24,6 +24,8 @@ const graded = (result: object, more: object = {}, questions: Attempt[1] = kept(
 }
 const openPage = (view: ReturnType<typeof examView>, shown: string | RegExp = /^Exam for/) => openExamPage(() => HttpResponse.json(view), shown)
 
+/** Opens the row of an earlier attempt. */
+const openAttempt = (n: number) => userEvent.click(screen.getByRole('button', { name: new RegExp(`^Attempt ${n} · `) }))
 const heading = (n: number, attempt = 1) => screen.getByRole('heading', { name: `Question ${n} of attempt ${attempt}` })
 const itemOf = (n: number, attempt = 1) => heading(n, attempt).closest('li') as HTMLElement
 const row = (n: number) => within(itemOf(n)).getByRole('group') as HTMLDetailsElement
@@ -106,6 +108,7 @@ describe('the summary of a graded attempt', () => {
     const attempt = (n: number, missed: string[]) => keptAttempt(n, questions, { passed: n === 2, score: 4, max: 5, questions:
       shared.slice(0, 4).reverse().map((id) => ({ id, concept: `concept ${id}`, points: missed.includes(id) ? 0.5 : 1 })) })
     await openPage(examView([], { state: 'passed', attempt: 2, exam: null, attempts: [attempt(1, ['constructor', '#"]%41/']), attempt(2, ['__proto__'])] }))
+    await openAttempt(1)
     const links = within(screen.getByRole('main')).getAllByRole('link')
     expect(links.map((link) => link.textContent)).toEqual(['Question 1 of attempt 1', 'Question 4 of attempt 1', 'Question 3 of attempt 2'])
     expect(links.map(targetOf)).toEqual([heading(1), heading(4), heading(3, 2)])
@@ -226,8 +229,9 @@ describe('an attempt being graded', () => {
     expect(document.body.innerHTML).not.toMatch(/(full|none|bypassed)-2|in 2|Score 2/)
     expect(grading.innerHTML).not.toMatch(/\/ 1|mark-|bypassed|Passed|Failed|To review|Full marks|details/)
     expect(within(grading).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(ids.map((_, i) => `Question ${i + 1} of attempt 2`))
-    expect(screen.getByText('Attempt 1 · Score 1 / 5 · bypassed: bypassed-1')).toBeInTheDocument()
-    expect(screen.getByText('Explanation of q2 in 1')).toBeInTheDocument()
+    await openAttempt(1)
+    expect(screen.getByText('Attempt 1 · Score 1 / 5 · bypassed: bypassed-1')).toBeVisible()
+    expect(screen.getByText('Explanation of q2 in 1')).toBeVisible()
 
     await refresh({ ...view, state: 'generating' })
     expect(screen.getByText('Attempt 2 · Score 2 / 5 · bypassed: bypassed-2')).toBeInTheDocument()
@@ -325,6 +329,7 @@ describe('a full-mark row', () => {
   it('takes a quote from a selection in it while it is open', async () => {
     const followUp = openExam([question({ id: 'q1', type: 'text', prompt: 'Why again?' })])
     await openPage(graded({}, { state: 'open', attempt: 2, exam: followUp }))
+    await openAttempt(1)
     await userEvent.click(summaryOf(1))
     act(() => {
       document.getSelection()!.selectAllChildren(screen.getByText('Why q1?'))

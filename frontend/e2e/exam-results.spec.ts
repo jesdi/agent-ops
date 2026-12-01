@@ -121,6 +121,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 for (const width of [1280, 390]) {
   test(`each "To review" link moves to its own attempt's question, which nothing covers, at ${width}px`, async ({ page }) => {
     await openPage(page, view([attempt(1, false), attempt(2, true)]), width)
+    await page.getByRole('button', { name: /^Attempt 1 · / }).click()
     const links = page.locator('main').getByRole('link')
     await expect(links).toHaveText(['Question 2 of attempt 1', 'Question 4 of attempt 1', 'Question 2 of attempt 2', 'Question 4 of attempt 2'])
     for (const [of, n] of [[2, 4], [1, 2], [2, 2], [1, 4]] as const) {

@@ -1,4 +1,4 @@
-import type { ExamQuestion, ExamView } from './api'
+import type { ExamAttempt, ExamQuestion, ExamView } from './api'
 
 /** The operator's answers, by question id. */
 export type Answers = Record<string, number | string>
@@ -24,11 +24,14 @@ export const identityKey = ({ repo, pr, attempt, head_sha, questions }: ExamIden
 
 export const sameExam = (a: ExamIdentity, b: ExamIdentity) => identityKey(a) === identityKey(b)
 
-/** Whether `data` lists this exam as submitted. Its head SHA can change after that, so it isn't compared. */
-export function isSubmitted({ attempt, questions }: ExamIdentity, data: ExamView) {
-  const submitted = data.attempts.find((a) => a.attempt === attempt)
-  return submitted !== undefined && JSON.stringify(questionSet(submitted.questions)) === JSON.stringify(questions)
-}
+const submittedKey = (attempt: number, questions: QuestionIdentity[]) => JSON.stringify([attempt, questions])
+
+/** A submitted attempt's identity as one string, within its PR. Its head SHA can change, so it isn't part of it. */
+export const attemptKey = ({ attempt, questions }: ExamAttempt) => submittedKey(attempt, questionSet(questions))
+
+/** Whether `data` lists this exam as submitted. */
+export const isSubmitted = ({ attempt, questions }: ExamIdentity, data: ExamView) =>
+  data.attempts.some((a) => attemptKey(a) === submittedKey(attempt, questions))
 
 /** Whether a question is answered: an option is chosen, or text is typed. */
 export const isAnswer = (answer: number | string | undefined) => answer !== undefined && answer !== ''

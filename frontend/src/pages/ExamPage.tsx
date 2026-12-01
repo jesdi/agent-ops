@@ -6,7 +6,7 @@ import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, ty
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
 import {
-  answerTo, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, validAnswers,
+  answerTo, attemptKey, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, validAnswers,
   type Answers, type Draft, type ExamIdentity, type StoredDraft,
 } from '../lib/examDraft'
 import { PRIMARY } from '../lib/controls'
@@ -215,8 +215,8 @@ function Summary({ attempt, result, questions }: { attempt: number; result: Exam
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 wrap-anywhere">
-        <h2 className="text-2xl font-semibold">{result.passed ? 'Passed' : 'Failed'}</h2>
-        <p>{[`Attempt ${attempt}`, `Score ${result.score} / ${result.max}`, ...note].join(' · ')}</p>
+        <h2 className="text-2xl font-semibold">{verdictOf(result)}</h2>
+        <p>{[`Attempt ${attempt}`, scoreOf(result), ...note].join(' · ')}</p>
       </div>
       {!result.passed && <p className="text-sm">To pass, you need at least 80% and every <em>why</em> question right.</p>}
       <ToReview questions={questions.filter(isToReview)} />
@@ -228,7 +228,54 @@ function Summary({ attempt, result, questions }: { attempt: number; result: Exam
 const resultOf = (data: ExamView, { attempt, result }: ExamAttempt) =>
   (data.state === 'grading' && attempt === data.attempt ? null : result)
 
-/** A submitted attempt: its summary once graded, its questions as cards, then those with full marks as rows. */
+/** Whether a row is open. It starts closed in each stage: a state of one attempt. This changes in the render that first
+ *  has the stage, so nothing shows in between. */
+function useRow({ state, attempt }: ExamView) {
+  const stage = `${state} ${attempt}`
+  const [open, setOpen] = useState(false)
+  const [seen, setSeen] = useState(stage)
+  if (stage !== seen) {
+    setSeen(stage)
+    setOpen(false)
+  }
+  return [open, () => setOpen(!open)] as const
+}
+
+const verdictOf = ({ passed }: ExamResult) => (passed ? 'Passed' : 'Failed')
+
+const scoreOf = ({ score, max }: ExamResult) => `Score ${score} / ${max}`
+
+/** The button that opens and closes an earlier attempt: it names no concept, and takes no selection. */
+function AttemptRow({ attempt, result, open, onToggle }: {
+  attempt: number; result: ExamResult | null; open: boolean; onToggle: () => void
+}) {
+  return (
+    <button type="button" aria-expanded={open} onClick={onToggle}
+      className="flex min-h-12 w-full items-center gap-2 rounded-lg px-4 py-2.5 text-left select-none hover:bg-surface-raised">
+      <Chevron expanded={open} />
+      <span className="min-w-0 grow">{[`Attempt ${attempt}`, ...(result ? [verdictOf(result), scoreOf(result)] : [])].join(' · ')}</span>{' '}
+      <span className="underline underline-offset-3">Review</span>
+    </button>
+  )
+}
+
+/** A submitted attempt: in full if it is the exam's current one, or else in a row. A closed row is `hidden`, not a closed
+ *  `<details>`: a search can find text in one of those, and a link to a question in it opens it. Its threads stay mounted,
+ *  also when the attempt becomes a row, so a running reply is still followed. */
+function Attempt({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
+  const [open, toggle] = useRow(data)
+  const earlier = kept.attempt !== data.attempt
+  return (
+    <div className={earlier ? 'rounded-lg border border-ink-muted' : 'not-first:pt-5'}>
+      {earlier && <AttemptRow attempt={kept.attempt} result={kept.result} open={open} onToggle={toggle} />}
+      <div hidden={earlier && !open} className={earlier ? 'border-t p-4 @3xl:p-6' : ''}>
+        <AttemptReview data={data} kept={kept} />
+      </div>
+    </div>
+  )
+}
+
+/** What a submitted attempt holds: its summary once graded, its questions as cards, then those with full marks as rows. */
 function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
   const result = resultOf(data, kept)
   const results = new Map(result?.questions.map((r) => [r.id, r]))
@@ -296,9 +343,9 @@ function FullMarksRow(kept: Kept) {
   )
 }
 
-/** Every submitted attempt of this head, oldest first. */
+/** Every submitted attempt of this head, oldest first. A restarted exam's attempts are others, whatever their numbers. */
 function Attempts({ data }: { data: ExamView }) {
-  return data.attempts.map((a) => <AttemptReview key={a.attempt} data={data} kept={a} />)
+  return <div className="space-y-3 empty:hidden">{data.attempts.map((a) => <Attempt key={attemptKey(a)} data={data} kept={a} />)}</div>
 }
 
 type OpenExam = NonNullable<ExamView['exam']>
@@ -535,44 +582,31 @@ type ViewProps = { data: ExamView; answer: Answering; unsent: Unsent }
 /** The last refresh of the exam: whether it failed, so the page can be out of date, and how to try again. */
 type Refresh = { failed: boolean; again: () => void }
 
-function GeneratingView({ data }: ViewProps) {
-  return <><p>Generating the exam…</p><Attempts data={data} /></>
+// what each exam state says below the notices; any other state says nothing
+const STATUS: Partial<Record<ExamState, (data: ExamView) => ReactNode>> = {
+  generating: () => <p>Generating the exam…</p>,
+  grading: () => <p>Grading your answers…</p>,
+  error: ({ detail }) => <p className="text-failed-fg">{detail}</p>,
+  passed: ({ debt }) => !debt && <p>The exam status is posted as success.</p>,
 }
 
-/** The submitted attempt's questions stay open to chat while it is graded, but take no tip. */
-function GradingView({ data }: ViewProps) {
-  return <><p>Grading your answers…</p><Attempts data={data} /></>
-}
+/** The states that show the submitted attempts. Their questions stay open to chat, but take no tip. */
+const REVIEWED: ExamState[] = ['generating', 'grading', 'passed', 'open']
 
-function ErrorView({ data }: ViewProps) {
-  return <p className="text-failed-fg">{data.detail}</p>
-}
-
-function PassedView({ data }: ViewProps) {
+/** What each state shows below the notices. It is one tree, so the attempts and their threads stay mounted when only the
+ *  state changes. */
+function StateView({ data, answer, unsent }: ViewProps) {
+  const exam = data.state === 'open' && data.exam
   return (
     <>
-      {!data.debt && <p>The exam status is posted as success.</p>}
-      {/* a passing attempt can still hold partial answers, with the grader's feedback */}
-      <Attempts data={data} />
-    </>
-  )
-}
-
-function OpenView({ data, answer, unsent }: ViewProps) {
-  return (
-    <>
-      <Attempts data={data} />
-      {data.exam && (
-        <AttemptForm key={identityKey(examIdentity(data, data.exam))} data={data} exam={data.exam} unsent={unsent}
+      {STATUS[data.state]?.(data)}
+      {REVIEWED.includes(data.state) && <Attempts data={data} />}
+      {exam && (
+        <AttemptForm key={identityKey(examIdentity(data, exam))} data={data} exam={exam} unsent={unsent}
           pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} />
       )}
     </>
   )
-}
-
-// what each exam state shows below the notices; any other state shows nothing more
-const STATE_VIEWS: Partial<Record<ExamState, (props: ViewProps) => ReactNode>> = {
-  generating: GeneratingView, grading: GradingView, error: ErrorView, passed: PassedView, open: OpenView,
 }
 
 function RefreshFailed({ open, again }: { open: boolean; again: () => void }) {
@@ -674,7 +708,6 @@ function useDrawer() {
 }
 
 function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
-  const View = STATE_VIEWS[data.state]
   const chats = generalChats(data)
   const quote = useSelectionQuote(chats.findLast((c) => c.chat)?.target.attempt)
   const { open, button, panel, close, toggle, show } = useDrawer()
@@ -695,7 +728,7 @@ function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refr
             </div>
             {/* below `md`, its end can scroll clear of an open sheet */}
             <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-[70vh]">
-              {View && <View data={data} answer={answer} unsent={unsent} />}
+              <StateView data={data} answer={answer} unsent={unsent} />
             </div>
             <Dock data={data} answers={unsent.answers}>
               {chats.length > 0 && (

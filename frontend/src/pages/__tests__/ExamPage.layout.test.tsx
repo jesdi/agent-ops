@@ -227,6 +227,7 @@ describe('exam page headings and ids', () => {
       expect(targetOf(link)).toBe(within(cardOf(`Attempt 3: ${ids[i]}`)).getByRole('heading'))
     })
     for (const attempt of [1, 2]) {
+      await userEvent.click(screen.getByRole('button', { name: new RegExp(`^Attempt ${attempt} · `) }))
       expect(within(cardOf(`Attempt ${attempt}: q5`)).getByRole('button', { name: 'Ask' }))
         .toHaveAccessibleDescription(`Question 1 of attempt ${attempt}`)
     }

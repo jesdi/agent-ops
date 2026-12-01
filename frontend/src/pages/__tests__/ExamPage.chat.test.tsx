@@ -239,7 +239,7 @@ describe('exam page threads of submitted attempts', () => {
     const bodies: unknown[] = []
     startTurns(bodies, 't1')
     renderExam()
-    await screen.findByText(q5.prompt)
+    await userEvent.click(await screen.findByRole('button', { name: /^Attempt 1 · Failed/ }))
     const failed = questionOf(q5.prompt)
     expect(within(failed).getByText('misses that the token only grows')).toBeInTheDocument()
     expect(within(failed).queryByRole('button', { name: /tip/i })).not.toBeInTheDocument()
