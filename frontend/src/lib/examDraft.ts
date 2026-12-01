@@ -30,12 +30,15 @@ const submittedKey = (attempt: number, questions: QuestionIdentity[]) => JSON.st
 export const attemptKey = ({ attempt, questions }: ExamAttempt) => submittedKey(attempt, questionSet(questions))
 
 /** Whether `data` lists this exam as submitted. */
-export const isSubmitted = ({ attempt, questions }: ExamIdentity, data: ExamView) =>
+const isSubmitted = ({ attempt, questions }: ExamIdentity, data: ExamView) =>
   data.attempts.some((a) => attemptKey(a) === submittedKey(attempt, questions))
 
-/** What `data` says of the answers to an exam: the first rule that applies. They are submitted; or, if an exam is open, it
- *  is the same one or a different one; otherwise they wait, as the same one may open again. */
-export function standingOf(exam: ExamIdentity, data: ExamView): 'submitted' | 'same' | 'different' | 'waiting' {
+export type Standing = 'submitted' | 'same' | 'different' | 'waiting'
+
+/** What `data` says of a copy of the answers to an exam, on the page or stored: the first rule that applies. They are
+ *  submitted; or, if an exam is open, it is the same one or a different one; otherwise they wait, as the same one may open
+ *  again. */
+export function standingOf(exam: ExamIdentity, data: ExamView): Standing {
   if (isSubmitted(exam, data)) return 'submitted'
   if (!data.exam) return 'waiting'
   return sameExam(exam, examIdentity(data, data.exam)) ? 'same' : 'different'
@@ -87,7 +90,7 @@ const isStored = (value: unknown): value is Omit<ExamIdentity, 'repo' | 'pr'> & 
   isObject(value) && isIdentity(value) && isStoredAnswers(value.answers)
 
 /** The stored draft of a repo and PR, whichever exam it is for. Damaged data counts as no draft. */
-function readDraft(of: Pick<ExamIdentity, 'repo' | 'pr'>): StoredDraft | null {
+export function readDraft(of: Pick<ExamIdentity, 'repo' | 'pr'>): StoredDraft | null {
   const stored: unknown = withStorage((storage) => JSON.parse(storage.getItem(storageKey(of)) ?? 'null'))
   if (!isStored(stored)) return null
   const { attempt, head_sha, questions, answers } = stored
@@ -105,23 +108,6 @@ export function saveDraft({ exam, answers }: Draft) {
   if (!hasAnswers(answers)) return deleteDraft(exam)
   const { attempt, head_sha, questions } = exam
   withStorage((storage) => storage.setItem(storageKey(exam), JSON.stringify({ attempt, head_sha, questions, answers })))
-}
-
-/** Deletes the stored draft if it is for `exam`, and stores the page's answers, if there are any. */
-function replaceDraft(exam: ExamIdentity, page: Draft | null) {
-  deleteDraft(exam)
-  if (page) saveDraft(page)
-}
-
-/** Checks the stored draft against `data`, after a read of it: is its attempt submitted, then is another exam open? Either
- *  way it gives way to the page's answers to the open exam (`page`, null when none is open), if there are any.
- *  Returns the draft as it was stored, or null when there was none or its attempt is submitted. */
-export function checkDraft(data: ExamView, page: Draft | null): StoredDraft | null {
-  const stored = readDraft(data)
-  if (!stored) return null
-  const submitted = isSubmitted(stored.exam, data)
-  if (submitted || (page && !sameExam(stored.exam, page.exam))) replaceDraft(stored.exam, page)
-  return submitted ? null : stored
 }
 
 /** Whether `answer` can be one to this question: the number of one of its options, or text that isn't empty. */

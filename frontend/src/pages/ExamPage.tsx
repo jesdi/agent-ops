@@ -6,8 +6,8 @@ import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, ty
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
 import {
-  answerTo, attemptKey, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, standingOf, validAnswers,
-  type Answers, type Draft, type ExamIdentity, type StoredDraft,
+  answerTo, attemptKey, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, readDraft, sameExam, saveDraft, standingOf, validAnswers,
+  type Answers, type Draft, type ExamIdentity, type Standing, type StoredDraft,
 } from '../lib/examDraft'
 import { chip } from '../lib/tone'
 import { ACTION, BusyButton, DISABLED, ExamThread, focusOnce, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
@@ -476,24 +476,35 @@ type Unsent = {
 /** The unsent answers to the exam that was open last. */
 type Held = Draft & { notice: AnswersNotice }
 
-/** What the page holds after it reads `data`. Submitted answers are no longer unsent. Otherwise it keeps what it has until a
- *  different exam is open, as the same one may open again. */
-function heldAfter(before: Held | null, data: ExamView): Held | null {
-  const held = before && !isSubmitted(before.exam, data) ? before : null
-  return data.exam ? heldFor(held, examIdentity(data, data.exam)) : held
+/** What the page holds after it reads `data`: what it had, unless that was submitted or a different exam is open. */
+function heldAfter(held: Held | null, data: ExamView): Held | null {
+  const standing = held && standingOf(held.exam, data)
+  if (standing === 'same' || standing === 'waiting') return held
+  if (!data.exam) return null
+  const replaced = standing === 'different' && hasAnswers(held!.answers)
+  return { exam: examIdentity(data, data.exam), answers: {}, notice: replaced ? 'replaced' : null }
 }
 
-/** `held` if it is for `exam`, the one now open; otherwise no answers. */
-function heldFor(held: Held | null, exam: ExamIdentity): Held {
-  if (held && sameExam(held.exam, exam)) return held
-  return { exam, answers: {}, notice: held && hasAnswers(held.answers) ? 'replaced' : null }
-}
-
-/** What the page holds for `exam`, the first one open in this visit, when `draft` is stored. */
-function heldFrom(draft: StoredDraft, exam: ExamIdentity): Held {
-  if (!sameExam(draft.exam, exam)) return { exam, answers: {}, notice: 'replaced' }
+/** What the page, with no answers yet, holds for the first exam open in this visit, when a draft is stored. */
+function restoredFrom(draft: StoredDraft, standing: Standing, page: Held): Held {
+  if (standing === 'submitted') return page
+  if (standing === 'different') return { ...page, notice: 'replaced' }
   const answers = validAnswers(draft)
-  return { exam, answers, notice: hasAnswers(answers) ? 'restored' : null }
+  return { ...page, answers, notice: hasAnswers(answers) ? 'restored' : null }
+}
+
+/** Checks the stored draft against `data`. Once submitted, or with a different exam open, it gives way to the page's answers
+ *  to the open exam (`page`, null when none is open), if there are any. Returns what the page holds if this visit had no
+ *  open exam before. */
+function checkDraft(data: ExamView, page: Held | null): Held | null {
+  const draft = readDraft(data)
+  if (!draft) return page
+  const standing = standingOf(draft.exam, data)
+  if (standing === 'submitted' || standing === 'different') {
+    deleteDraft(draft.exam)
+    if (page) saveDraft(page)
+  }
+  return page && restoredFrom(draft, standing, page)
 }
 
 /** Checks the stored draft, a second copy of the answers, after each read (`readAt`), whether or not an exam is open: another
@@ -502,10 +513,9 @@ function heldFrom(draft: StoredDraft, exam: ExamIdentity): Held {
 function useStoredDraft(held: Held | null, setHeld: (held: Held) => void, data: ExamView | undefined, readAt: number) {
   const opened = useRef(false)
   const check = useEffectEvent(() => {
-    const page = data?.exam ? held : null
-    const draft = data && checkDraft(data, page)
-    if (!page) return
-    if (draft && !opened.current) setHeld(heldFrom(draft, page.exam))
+    const first = data && checkDraft(data, data.exam ? held : null)
+    if (!first) return
+    if (!opened.current) setHeld(first)
     opened.current = true
   })
   useLayoutEffect(() => check(), [data, readAt])
