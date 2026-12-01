@@ -42,7 +42,7 @@ export const hasAnswers = (answers: Answers) => Object.values(answers).some(isAn
 /** The unsent answers to one exam. This browser stores at most one for each repo and PR, which are in its key. */
 export type Draft = { exam: ExamIdentity; answers: Answers }
 
-const storageKey = ({ repo, pr }: ExamIdentity) => `agent-ops:exam-draft:v1:${repo}#${pr}`
+const storageKey = ({ repo, pr }: Pick<ExamIdentity, 'repo' | 'pr'>) => `agent-ops:exam-draft:v1:${repo}#${pr}`
 
 /** A draft as it is stored: its identity and shape are checked, but each answer still has to be (`validAnswers`). */
 export type StoredDraft = { exam: ExamIdentity; answers: Record<string, unknown> }
@@ -75,8 +75,8 @@ const isStoredAnswers = (value: unknown) =>
 const isStored = (value: unknown): value is Omit<ExamIdentity, 'repo' | 'pr'> & Pick<StoredDraft, 'answers'> =>
   isObject(value) && isIdentity(value) && isStoredAnswers(value.answers)
 
-/** The stored draft of an exam's repo and PR, which can be for a different exam. Damaged data counts as no draft. */
-function readDraft(of: ExamIdentity): StoredDraft | null {
+/** The stored draft of a repo and PR, whichever exam it is for. Damaged data counts as no draft. */
+function readDraft(of: Pick<ExamIdentity, 'repo' | 'pr'>): StoredDraft | null {
   const stored: unknown = withStorage((storage) => JSON.parse(storage.getItem(storageKey(of)) ?? 'null'))
   if (!isStored(stored)) return null
   const { attempt, head_sha, questions, answers } = stored
@@ -96,15 +96,21 @@ export function saveDraft({ exam, answers }: Draft) {
   withStorage((storage) => storage.setItem(storageKey(exam), JSON.stringify({ attempt, head_sha, questions, answers })))
 }
 
-/** Checks the stored draft against the open exam, after a read of it. A draft for a different exam gives way to the page's
- *  answers (`page`), if it has any. Returns the draft as it was stored. */
-export function checkDraft(page: Draft): StoredDraft | null {
-  const stored = readDraft(page.exam)
-  if (stored && !sameExam(stored.exam, page.exam)) {
-    deleteDraft(stored.exam)
-    saveDraft(page)
-  }
-  return stored
+/** Deletes the stored draft if it is for `exam`, and stores the page's answers, if there are any. */
+function replaceDraft(exam: ExamIdentity, page: Draft | null) {
+  deleteDraft(exam)
+  if (page) saveDraft(page)
+}
+
+/** Checks the stored draft against `data`, after a read of it: is its attempt submitted, then is another exam open? Either
+ *  way it gives way to the page's answers to the open exam (`page`, null when none is open), if there are any.
+ *  Returns the draft as it was stored, or null when there was none or its attempt is submitted. */
+export function checkDraft(data: ExamView, page: Draft | null): StoredDraft | null {
+  const stored = readDraft(data)
+  if (!stored) return null
+  const submitted = isSubmitted(stored.exam, data)
+  if (submitted || (page && !sameExam(stored.exam, page.exam))) replaceDraft(stored.exam, page)
+  return submitted ? null : stored
 }
 
 /** Whether `answer` can be one to this question: the number of one of its options, or text that isn't empty. */

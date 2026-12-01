@@ -277,6 +277,100 @@ test('a different exam deletes only the draft of its own PR, and says so', async
   }
 })
 
+const submitted = {
+  attempt: 1, general: [], chat: true, result: null as object | null,
+  questions: view.exam.questions.map((q) => ({ ...q, tips_left: null })),
+}
+const grading = { ...view, state: 'grading', exam: null, attempts: [submitted] }
+const followUp = {
+  ...view, attempt: 2, detail: 'attempt 2, 2 questions',
+  attempts: [{ ...submitted, result: { passed: false, score: 0, max: 2, questions: [] } }],
+}
+const draft = (page: Page) => page.evaluate("localStorage.getItem('agent-ops:exam-draft:v1:acme/parcel-tracker#42')")
+
+async function expectFollowUp(page: Page) {
+  await expect(page.getByRole('button', { name: 'Submit answers' })).toBeVisible({ timeout: 10_000 })   // polling can bring it
+  await expectEmpty(page)
+  await expect.soft(page.getByText(NEW_EXAM)).toBeHidden()
+  await expect.soft(page.getByText(RESTORED)).toBeHidden()
+  expect.soft(await draft(page)).toBeNull()
+}
+
+const LOST: Record<string, { shown: string; taken: object }> = {
+  'while it is graded': { shown: 'Grading your answers…', taken: grading },
+  'when its follow-up is open, on another head': { shown: 'Submit answers', taken: { ...followUp, head_sha: '91be07d'.padEnd(40, '0') } },
+}
+for (const [when, { shown, taken }] of Object.entries(LOST)) {
+  test(`after a lost response, a reload ${when} deletes the draft, and the follow-up is empty with no notice`, async ({ page }) => {
+    let current: object = view
+    await page.route(API, (route) => route.fulfill({ json: current }))
+    await page.route(`${API}/answers`, (route) => {
+      current = taken   // the server takes the answers, but the page never gets its response
+      return route.abort('connectionreset')
+    })
+    await page.goto(PAGE)
+    await page.getByRole('radio', { name: 'The second scan is ignored' }).check()
+    await page.getByRole('textbox', { name: Q2 }).fill('It retries once')
+    await page.getByRole('button', { name: 'Submit answers' }).click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expectAnswersKept(page)
+    expect(await draft(page)).toContain('It retries once')
+
+    await page.reload()
+    await expect(page.getByText(shown)).toBeVisible()
+    await expect.soft(page.getByText(NEW_EXAM)).toBeHidden()
+    expect.soft(await draft(page)).toBeNull()
+    current = followUp
+    await expectFollowUp(page)
+    await page.reload()
+    await expectFollowUp(page)
+  })
+}
+
+/** Holds a response until `open`. */
+function gate() {
+  let open = () => {}
+  const opened = new Promise<void>((resolve) => { open = resolve })
+  return { opened, open }
+}
+
+test('a read that started before the 202 and ends after it leaves the page on grading, which is polled', async ({ page }) => {
+  const [older, answered, newer] = [gate(), gate(), gate()]
+  let current: object = grading
+  let reads = 0
+  await page.route(API, async (route) => {
+    reads += 1
+    if (reads === 1) return served(route)
+    if (reads === 2) {
+      await older.opened
+      await served(route).catch(() => {})   // the page can have cancelled it
+      return answered.open()
+    }
+    await newer.opened
+    return route.fulfill({ json: current })
+  })
+  await page.route(`${API}/answers`, (route) => route.fulfill({ status: 202, json: grading }))
+  await page.goto(PAGE)
+  await page.getByRole('radio', { name: 'The second scan is ignored' }).check()
+  await page.getByRole('textbox', { name: Q2 }).fill('It retries once')
+  await refresh(page)
+  await expect.poll(() => reads).toBe(2)
+  await page.getByRole('button', { name: 'Submit answers' }).click()
+  await expect(page.getByText('Grading your answers…')).toBeVisible()
+
+  older.open()
+  await answered.opened
+  await kept.poll(() => reads, { timeout: 5000 }).toBe(3)   // a newer read starts, and is held, so it can't hide an older view
+  await kept(page.getByText('Grading your answers…')).toBeVisible()
+  await kept(page.getByRole('button', { name: 'Submit answers' })).toBeHidden()
+  expect.soft(await draft(page)).toBeNull()
+
+  newer.open()
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(3)   // polling goes on
+  current = followUp
+  await expectFollowUp(page)
+})
+
 const STORAGE: Record<string, string> = {
   'reading localStorage throws': "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError') } })",
   'it is full': "Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') }",

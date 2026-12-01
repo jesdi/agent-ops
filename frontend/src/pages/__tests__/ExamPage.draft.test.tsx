@@ -1,69 +1,18 @@
 import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { http, HttpResponse, type JsonBodyType } from 'msw'
-import { Link, Route, Routes } from 'react-router'
+import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderWithProviders } from '../../test/render'
-import { server } from '../../test/msw-server'
 import { examView, keptAttempt, keptQuestion, openExam, question } from '../../test/exam'
-import { ExamPage } from '../ExamPage'
+import {
+  URL_PATH, NEW_EXAM, q1, q2, open, openExamPage, answerBox, askBox, submit,
+  answerAll, askUnsent, expectAnswers, expectEmpty, expectNotice, expectNoNotice, KEY, RESTORED, questions,
+  ANSWERS, draftOf, store, stored, clear, expectNotRestored,
+} from '../../test/examDraft'
+import { server } from '../../test/msw-server'
 
 // Which exam the unsent answers belong to (exam-page-redesign requirement 12): the same repo, PR, attempt, head SHA and
 // questions (their order, and each one's id, type, prompt and options). Then the draft of them this browser stores (15 to
 // 18), put there as the design documents it. Every exam here is made up.
-const URL_PATH = '/api/exam/jesdi/general-skills/240'
-const NEW_EXAM = "This is a new exam. Your earlier answers weren't carried over."
-
-const q1 = question({ id: 'q1', type: 'choice', prompt: 'Which SHA does the lease compare?', options: ['the head SHA', 'the base SHA', 'the merge SHA'] })
-const q2 = question({ id: 'q2', type: 'text', prompt: 'Why is the base SHA rechecked before merging?' })
-const open = examView([q1, q2])
-
-/** The exam page, its reads answered with the last view served: first `first`, once it shows `shown`. */
-async function openExamPage(first = (): Response => HttpResponse.json(open), shown: string | RegExp = q1.prompt) {
-  const api = { respond: first, reads: 0 }
-  server.use(http.get(URL_PATH, () => { api.reads += 1; return api.respond() }))
-  renderWithProviders(<>
-    <Link to="/exam/jesdi/general-skills/240">this PR</Link>
-    <Link to="/exam/jesdi/general-skills/241">other PR</Link>
-    <Routes><Route path="/exam/:owner/:name/:pr" element={<ExamPage />} /></Routes>
-  </>, { route: '/exam/jesdi/general-skills/240' })
-  await screen.findByText(shown)
-  /** A background refresh (the tab is shown again) that gets `respond`'s response, once the page has taken it in. */
-  const refreshWith = async (respond: () => Response) => {
-    api.respond = respond
-    const reads = api.reads
-    act(() => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })) })
-    await waitFor(() => expect(api.reads).toBe(reads + 1))
-    await act(() => new Promise((r) => setTimeout(r, 50)))
-  }
-  return { api, refreshWith, refresh: (view: JsonBodyType) => refreshWith(() => HttpResponse.json(view)) }
-}
-
-const answerBox = () => screen.getByRole('textbox', { name: q2.prompt })
-const askBox = () => screen.queryByRole('textbox', { name: 'Message about this question' })
-const submit = () => screen.getByRole('button', { name: 'Submit answers' })
-
-async function answerAll() {
-  await userEvent.click(screen.getByRole('radio', { name: 'the merge SHA' }))
-  await userEvent.type(answerBox(), 'Because main may have moved.')
-}
-async function askUnsent() {
-  await userEvent.click(screen.getAllByRole('button', { name: 'Ask' })[0]!)
-  await userEvent.type(askBox()!, 'Is it the head?')
-}
-function expectAnswers() {
-  expect(screen.getByRole('radio', { name: 'the merge SHA' })).toBeChecked()
-  expect(answerBox()).toHaveValue('Because main may have moved.')
-  expect(submit()).toBeEnabled()
-}
-/** No answer is selected or typed, in any box on the page. */
-function expectEmpty() {
-  screen.queryAllByRole('radio').forEach((radio) => expect(radio).not.toBeChecked())
-  screen.queryAllByRole('textbox').forEach((box) => expect(box).toHaveValue(''))
-  expect(submit()).toBeDisabled()
-}
-const expectNotice = () => expect(screen.getByRole('status')).toHaveTextContent(NEW_EXAM)
-const expectNoNotice = () => expect(screen.queryByText(/new exam/i)).not.toBeInTheDocument()
 
 describe('exam page answers', () => {
   it.each([
@@ -260,24 +209,6 @@ describe('exam page answers', () => {
     expectNoNotice()
   })
 })
-
-const KEY = 'agent-ops:exam-draft:v1:jesdi/general-skills#240'
-const RESTORED = 'Draft restored from this browser'
-const questions = [
-  ['q1', 'choice', 'Which SHA does the lease compare?', ['the head SHA', 'the base SHA', 'the merge SHA']],
-  ['q2', 'text', 'Why is the base SHA rechecked before merging?', null],
-]
-const ANSWERS = { q1: 2, q2: 'Because main may have moved.' }
-
-/** A draft of `open`, as stored, unless `more` says otherwise. */
-const draftOf = (answers: object, more: object = {}) => ({ attempt: 1, head_sha: 'a'.repeat(40), questions, answers, ...more })
-const store = (draft: object, key = KEY) => localStorage.setItem(key, JSON.stringify(draft))
-const stored = (key = KEY): unknown => JSON.parse(localStorage.getItem(key) ?? 'null')
-const clear = () => screen.getByRole('button', { name: 'Clear' })
-const expectNotRestored = () => {
-  expect(screen.queryByText(RESTORED)).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument()
-}
 
 describe('exam page draft', () => {
   it('is saved on each change, with the identity of its exam', async () => {
@@ -661,6 +592,25 @@ describe('exam page draft', () => {
     await screen.findByText('Exam for jesdi/general-skills #241')
     expect(stored()).toEqual(draftOf(ANSWERS))
     await accept()
+    expect(localStorage).toHaveLength(0)
+  })
+
+  it('is deleted by a 202, even when an edit before the page shows it saves the draft again', async () => {
+    await openExamPage()
+    const accept = await submitting()
+    const box = answerBox()
+    let late: unknown
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(() => {
+      remove.mockRestore()
+      localStorage.clear()
+      // as a browser types, so before React shows the 202 (fireEvent would wait for that)
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Typed late.')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+      late = stored()
+    })
+    await accept()
+    expect(late).toEqual(draftOf({ ...ANSWERS, q2: 'Typed late.' }))
+    expect(screen.getByText('Grading your answers…')).toBeInTheDocument()
     expect(localStorage).toHaveLength(0)
   })
 })

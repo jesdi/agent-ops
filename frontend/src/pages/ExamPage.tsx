@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
@@ -186,14 +186,16 @@ function heldFrom(draft: StoredDraft, exam: ExamIdentity): Held {
   return { exam, answers, notice: hasAnswers(answers) ? 'restored' : null }
 }
 
-/** Checks the stored draft, a second copy of the answers, after each read (`readAt`) that has an exam open: another tab can
- *  change it between two reads of the same view. The first such read also restores it, before the page is painted. */
+/** Checks the stored draft, a second copy of the answers, after each read (`readAt`), whether or not an exam is open: another
+ *  tab can change it between two reads of the same view. The first read of an open exam also restores it, before the page
+ *  is painted. */
 function useStoredDraft(held: Held | null, setHeld: (held: Held) => void, data: ExamView | undefined, readAt: number) {
   const opened = useRef(false)
   const check = useEffectEvent(() => {
-    if (!data?.exam || !held) return
-    const draft = checkDraft(held)
-    if (draft && !opened.current) setHeld(heldFrom(draft, held.exam))
+    const page = data?.exam ? held : null
+    const draft = data && checkDraft(data, page)
+    if (!page) return
+    if (draft && !opened.current) setHeld(heldFrom(draft, page.exam))
     opened.current = true
   })
   useLayoutEffect(() => check(), [data, readAt])
@@ -242,6 +244,15 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
 
 type Answering = { changed: boolean; error: string | null; pending: boolean; submit: (a: Answers) => void; bypassing: Bypassing }
 
+/** Shows the exam as the 202 returns it. A read that started before that can be older, so it is dropped, and a new one takes
+ *  its place: it can be the first one of a newer visit, which waits for it. */
+async function showAccepted(queryClient: QueryClient, key: QueryKey, accepted: ExamView) {
+  const reading = queryClient.getQueryState(key)?.fetchStatus !== 'idle'
+  await queryClient.cancelQueries({ queryKey: key })   // a read too far along to be cancelled sets its view before this ends
+  queryClient.setQueryData<ExamView>(key, accepted)
+  if (reading) void queryClient.invalidateQueries({ queryKey: key })
+}
+
 /** Submits the open attempt: the answer is the exam as it now reads, grading. A 409 means the exam changed, so it is reloaded. */
 function useAnswerExam(owner: string, name: string, pr: string, data: ExamView | undefined): Answering {
   const queryClient = useQueryClient()
@@ -252,7 +263,7 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
     onMutate: () => setChanged(false),
     onSuccess: (r, sent) => {
       deleteDraft(sent.exam)   // the exam that was sent: another one can be open by now
-      queryClient.setQueryData<ExamView>(key, r)
+      return showAccepted(queryClient, key, r)
     },
     onError: (e) => {
       if (isStatus(e, 409)) {
