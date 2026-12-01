@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router'
-import { api, ApiError, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
+import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
 import { chip } from '../lib/tone'
@@ -147,10 +147,6 @@ function Attempts({ data }: { data: ExamView }) {
   return data.attempts.map((a) => <AttemptReview key={a.attempt} data={data} kept={a} />)
 }
 
-function isStatus(error: unknown, status: number) {
-  return error instanceof ApiError && error.status === status
-}
-
 function isAnswered(questions: ExamQuestion[], answers: Answers, bypassed: string | null) {
   return questions.every((q) => q.id === bypassed || (answers[q.id] !== undefined && answers[q.id] !== ''))
 }
@@ -211,6 +207,9 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
 
 type ViewProps = { data: ExamView; answer: Answering }
 
+/** The last refresh of the exam: whether it failed, so the page can be out of date, and how to try again. */
+type Refresh = { failed: boolean; again: () => void }
+
 function GeneratingView({ data }: ViewProps) {
   return <><p>Generating the exam…</p><Attempts data={data} /></>
 }
@@ -251,11 +250,21 @@ const STATE_VIEWS: Partial<Record<ExamState, (props: ViewProps) => ReactNode>> =
   generating: GeneratingView, grading: GradingView, error: ErrorView, passed: PassedView, open: OpenView,
 }
 
-function Notices({ debt, answer }: { debt: boolean; answer: Answering }) {
+function RefreshFailed({ open, again }: { open: boolean; again: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="status">Couldn't refresh.{open && ' Your answers are still here.'}</p>
+      <button type="button" onClick={again} className="rounded border px-2 py-1 text-sm">Try again</button>
+    </div>
+  )
+}
+
+function Notices({ data: { debt, state }, answer, refresh }: ViewProps & { refresh: Refresh }) {
   return (
     <>
+      {refresh.failed && <RefreshFailed open={state === 'open'} again={refresh.again} />}
       {debt && <p className="font-medium">Debt exam</p>}
-      {answer.changed && <p role="alert">The exam has changed; it was reloaded.</p>}
+      {answer.changed && !refresh.failed && <p role="alert">The exam has changed; it was reloaded.</p>}
       {answer.error && <p role="alert" className="text-failed-fg">{answer.error}</p>}
     </>
   )
@@ -299,7 +308,7 @@ function useSelectionQuote(attempt: number | undefined) {
   return quote
 }
 
-function ExamBody({ data, answer }: ViewProps) {
+function ExamBody({ data, answer, refresh }: ViewProps & { refresh: Refresh }) {
   const View = STATE_VIEWS[data.state]
   const chats = generalChats(data)
   const quote = useSelectionQuote(chats.findLast((c) => c.chat)?.target.attempt)
@@ -310,7 +319,7 @@ function ExamBody({ data, answer }: ViewProps) {
       <div className={chatOpen ? 'md:pr-96' : undefined}>
         <main className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-20">
           <h1 className="text-lg font-semibold">Exam for {data.repo} #{data.pr}</h1>
-          <Notices debt={data.debt} answer={answer} />
+          <Notices data={data} answer={answer} refresh={refresh} />
           {View && <View data={data} answer={answer} />}
         </main>
       </div>
@@ -328,9 +337,16 @@ function ExamError({ error, exam, last }: { error: Error; exam: string; last: Ex
 
 export function ExamPage() {
   const { owner = '', name = '', pr = '' } = useParams()
-  const exam = useExam(owner, name, pr)
+  return <ExamVisit key={`${owner}/${name}#${pr}`} owner={owner} name={name} pr={pr} />
+}
+
+/** One visit to one exam: it shows nothing an earlier visit read, except that a debt exam now gone was a debt. */
+function ExamVisit({ owner, name, pr }: { owner: string; name: string; pr: string }) {
+  const { exam, loaded } = useExam(owner, name, pr)
   const answer = useAnswerExam(owner, name, pr, exam.data)
-  if (exam.isPending) return <p className="p-4 text-ink-muted">loading exam…</p>
-  if (exam.isError) return <ExamError error={exam.error} exam={`${owner}/${name}#${pr}`} last={exam.data} />
-  return <ExamBody data={exam.data} answer={answer} />
+  if (!loaded && exam.isError && exam.isFetchedAfterMount) {
+    return <ExamError error={exam.error} exam={`${owner}/${name}#${pr}`} last={exam.data} />
+  }
+  if (!loaded || !exam.data) return <p className="p-4 text-ink-muted">loading exam…</p>
+  return <ExamBody data={exam.data} answer={answer} refresh={{ failed: exam.isError, again: () => void exam.refetch() }} />
 }

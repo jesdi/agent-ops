@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
-import { Route, Routes } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { Link, Route, Routes } from 'react-router'
+import { describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../../test/render'
 import { server } from '../../test/msw-server'
 import { onPhone } from '../../test/viewport'
@@ -258,5 +258,237 @@ describe('exam page', () => {
     expect(submit()).toHaveFocus()
     await userEvent.keyboard('{Enter}')
     expect(await screen.findByText(/grading/i)).toBeInTheDocument()
+  })
+})
+
+describe('exam page refresh', () => {
+  const SAME = "Couldn't refresh."
+  const ANSWERS = "Couldn't refresh. Your answers are still here."
+  const tryAgain = () => screen.getByRole('button', { name: 'Try again' })
+  const unreadable = () => HttpResponse.json({ detail: 'state unreadable' }, { status: 500 })
+  const gone = () => HttpResponse.json({ detail: 'no exam' }, { status: 404 })
+  /** A background refresh: the tab is shown again. */
+  const refresh = () => act(() => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })) })
+  /** Serves whatever `respond` returns now, and counts the reads. */
+  function serveNow(respond: () => Response) {
+    const api = { respond, reads: 0 }
+    server.use(http.get(URL_PATH, () => { api.reads += 1; return api.respond() }))
+    return api
+  }
+  const pause = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)))
+
+  it.each([
+    ['a 500', unreadable],
+    ['a network error', () => HttpResponse.error()],
+  ])('keeps the answers, the unsent message and the open thread when a refresh gets %s, until Try again succeeds', async (_, failure) => {
+    const api = serveNow(() => HttpResponse.json(open))
+    renderExam()
+    await answerAll()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Ask' })[0]!)
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message about this question' }), 'Is it the head?')
+    const expectKept = () => {
+      expect(screen.getByRole('radio', { name: 'the base SHA' })).toBeChecked()
+      expect(screen.getByRole('textbox', { name: q2.prompt })).toHaveValue('Because main may have moved.')
+      expect(screen.getByRole('textbox', { name: 'Message about this question' })).toHaveValue('Is it the head?')
+    }
+
+    api.respond = failure
+    refresh()
+    expect(await screen.findByText(ANSWERS)).toBeInTheDocument()
+    expectKept()
+    await userEvent.click(tryAgain())
+    await waitFor(() => expect(api.reads).toBe(3))
+    await pause(50)
+    expect(screen.getByText(ANSWERS)).toBeInTheDocument()   // a Try again that fails changes nothing
+    expectKept()
+
+    api.respond = () => HttpResponse.json(open)
+    await userEvent.click(tryAgain())
+    await waitFor(() => expect(screen.queryByText(/couldn't refresh/i)).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expectKept()
+  })
+
+  it('says only that it could not refresh while grading, and polls again once Try again succeeds', async () => {
+    const grading = () => HttpResponse.json({ ...open, state: 'grading', exam: null })
+    const api = serveNow(grading)
+    renderExam()
+    await screen.findByText('Grading your answers…')
+    api.respond = unreadable
+    refresh()
+    expect(await screen.findByText(SAME)).toBeInTheDocument()   // an exact match: no sentence about answers
+    expect(screen.getByText('Grading your answers…')).toBeInTheDocument()
+    const failed = api.reads
+    await pause(3500)
+    expect(api.reads).toBe(failed)   // polling stops after an error, as before
+
+    api.respond = grading
+    await userEvent.click(tryAgain())
+    await waitFor(() => expect(screen.queryByText(SAME)).not.toBeInTheDocument())
+    const resumed = api.reads
+    await waitFor(() => expect(api.reads).toBeGreaterThan(resumed), { timeout: 5000 })
+  }, 16000)
+
+  /** The exam page in an app with another page and another exam, where a view counts as fresh for 1 second, as in main.tsx. */
+  function renderApp() {
+    const app = renderWithProviders(<>
+      <Link to="/exam/jesdi/general-skills/240">this exam</Link>
+      <Link to="/exam/jesdi/general-skills/241">other exam</Link>
+      <Link to="/away">away</Link>
+      <Routes>
+        <Route path="/exam/:owner/:name/:pr" element={<ExamPage />} />
+        <Route path="/away" element={<p>elsewhere</p>} />
+      </Routes>
+    </>, { route: '/away' })
+    app.queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 1000 } })
+  }
+  const go = (name: string) => userEvent.click(screen.getByRole('link', { name }))
+  /** A read the test answers when it wants to. */
+  function held() {
+    let answer!: (r: Response) => void
+    const response = new Promise<Response>((resolve) => { answer = resolve })
+    return { respond: () => response, answer }
+  }
+  function serveReads(...reads: (() => Response | Promise<Response>)[]) {
+    const api = { reads: 0 }
+    server.use(http.get(URL_PATH, () => reads[Math.min(api.reads++, reads.length - 1)]!()))
+    return api
+  }
+  const other = { ...examView([question({ id: 'o1', type: 'text', prompt: 'A question of the other exam?' })]), pr: 241 }
+  const newer = () => HttpResponse.json(examView([{ ...q2, prompt: 'A newer question?' }]))
+
+  it.each([
+    ['another page', async () => { await go('away'); await screen.findByText('elsewhere') }],
+    ['another exam', async () => { await go('other exam'); await screen.findByText('A question of the other exam?') }],
+    ['another exam before it loads', async () => { await go('other exam') }],
+  ])('waits for a new read when it comes back within 1 second from %s', async (_, leave) => {
+    const second = held()
+    const api = serveReads(() => HttpResponse.json(open), second.respond)
+    server.use(http.get('/api/exam/jesdi/general-skills/241', () => HttpResponse.json(other)))
+    renderApp()
+    await go('this exam')
+    await screen.findByText(q1.prompt)
+    await leave()
+    await go('this exam')
+    expect(screen.getByText('loading exam…')).toBeInTheDocument()
+    await waitFor(() => expect(api.reads).toBe(2))
+    await pause(50)
+    expect(screen.getByText('loading exam…')).toBeInTheDocument()
+    expect(screen.queryByText(q1.prompt)).not.toBeInTheDocument()
+    second.answer(newer())
+    expect(await screen.findByText('A newer question?')).toBeInTheDocument()
+  })
+
+  it('shows the first-load error, not the exam of an earlier visit, when its own first read fails', async () => {
+    const third = held()
+    serveReads(() => HttpResponse.json(open), unreadable, third.respond)
+    renderApp()
+    await go('this exam')
+    await screen.findByText(q1.prompt)
+    await go('away')
+    await go('this exam')
+    expect(await screen.findByText('exam unavailable: state unreadable')).toBeInTheDocument()
+    expect(screen.queryByText(q1.prompt)).not.toBeInTheDocument()
+    expect(screen.queryByText(/couldn't refresh/i)).not.toBeInTheDocument()
+    await go('away')
+    await go('this exam')
+    expect(screen.getByText('loading exam…')).toBeInTheDocument()   // nor the error of an earlier visit
+    third.answer(newer())
+    expect(await screen.findByText('A newer question?')).toBeInTheDocument()
+  })
+
+  it('does not take a read an earlier visit started for its own', async () => {
+    const [first, second] = [held(), held()]
+    const api = serveReads(first.respond, second.respond)
+    renderApp()
+    await go('this exam')
+    await waitFor(() => expect(api.reads).toBe(1))
+    await go('away')
+    await go('this exam')
+    await waitFor(() => expect(api.reads).toBe(2))
+    first.answer(HttpResponse.json(open))
+    await pause(50)
+    expect(screen.getByText('loading exam…')).toBeInTheDocument()
+    second.answer(newer())
+    expect(await screen.findByText('A newer question?')).toBeInTheDocument()
+  })
+
+  it('still says the debt is cleared when the exam an earlier visit read is gone', async () => {
+    serveReads(() => HttpResponse.json({ ...open, debt: true }), gone)
+    renderApp()
+    await go('this exam')
+    await screen.findByText(q1.prompt)
+    await go('away')
+    await go('this exam')
+    expect(await screen.findByText('The exam debt for jesdi/general-skills#240 is cleared. Its learning records are kept.')).toBeInTheDocument()
+  })
+
+  it('keeps waiting for its own read when a submission of an earlier visit is accepted meanwhile', async () => {
+    const [second, submission] = [held(), held()]
+    const api = serveReads(() => HttpResponse.json(open), second.respond)
+    server.use(http.post(`${URL_PATH}/answers`, submission.respond))
+    renderApp()
+    await go('this exam')
+    await answerAll()
+    await userEvent.click(submit())
+    await go('away')
+    await go('this exam')
+    await waitFor(() => expect(api.reads).toBe(2))
+    submission.answer(HttpResponse.json({ ...open, state: 'grading', exam: null }, { status: 202 }))
+    await pause(50)
+    expect(screen.getByText('loading exam…')).toBeInTheDocument()
+    second.answer(HttpResponse.json({ ...open, state: 'grading', exam: null }))
+    expect(await screen.findByText('Grading your answers…')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a debt exam', true, 'The exam debt for jesdi/general-skills#240 is cleared. Its learning records are kept.'],
+    ['another exam', false, 'There is no exam for jesdi/general-skills#240.'],
+  ])('says %s is gone, and stops polling, when a refresh gets a 404', async (_, debt, message) => {
+    const api = serveNow(() => HttpResponse.json({ ...open, debt, state: 'grading', exam: null }))
+    renderExam()
+    await screen.findByText('Grading your answers…')
+    api.respond = gone
+    refresh()
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.queryByText(/couldn't refresh/i)).not.toBeInTheDocument()
+    const seen = api.reads
+    await pause(3500)
+    expect(api.reads).toBe(seen)
+  }, 8000)
+
+  it('does not bring a gone exam back when a later refresh fails, only when one succeeds', async () => {
+    const api = serveNow(() => HttpResponse.json(open))
+    renderExam()
+    await screen.findByText(q1.prompt)
+    api.respond = gone
+    refresh()
+    await screen.findByText(/there is no exam for/i)
+    api.respond = unreadable
+    refresh()
+    expect(await screen.findByText('exam unavailable: state unreadable')).toBeInTheDocument()
+    expect(screen.queryByText(q1.prompt)).not.toBeInTheDocument()
+    api.respond = newer
+    refresh()
+    expect(await screen.findByText('A newer question?')).toBeInTheDocument()
+  })
+
+  it('does not say the exam was reloaded after a refused bypass until the reload succeeds', async () => {
+    const api = serveNow(() => HttpResponse.json(open))
+    server.use(http.post(`${URL_PATH}/bypass`, () => HttpResponse.json({ detail: 'exam changed' }, { status: 409 })))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderExam()
+    await answerAll()
+    api.respond = unreadable
+    await userEvent.click(screen.getAllByRole('button', { name: 'Bypass' })[0]!)
+    confirm.mockRestore()
+    expect(await screen.findByText(ANSWERS)).toBeInTheDocument()
+    expect(screen.queryByText(/it was reloaded/)).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'the base SHA' })).toBeChecked()
+    api.respond = () => HttpResponse.json(open)
+    await userEvent.click(tryAgain())
+    expect(await screen.findByText('The exam has changed; it was reloaded.')).toBeInTheDocument()
+    expect(screen.queryByText(/couldn't refresh/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'the base SHA' })).toBeChecked()
   })
 })
