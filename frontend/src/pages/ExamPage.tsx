@@ -4,10 +4,9 @@ import { useParams } from 'react-router'
 import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
+import { examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, type Answers, type ExamIdentity } from '../lib/examDraft'
 import { chip } from '../lib/tone'
 import { CODE, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
-
-type Answers = Record<string, number | string>
 
 type Bypassing = { bypassed: string | null; toggle: (question: string) => void }
 
@@ -148,15 +147,48 @@ function Attempts({ data }: { data: ExamView }) {
 }
 
 function isAnswered(questions: ExamQuestion[], answers: Answers, bypassed: string | null) {
-  return questions.every((q) => q.id === bypassed || (answers[q.id] !== undefined && answers[q.id] !== ''))
+  return questions.every((q) => q.id === bypassed || isAnswer(answers[q.id]))
 }
 
 type OpenExam = NonNullable<ExamView['exam']>
 
-function AttemptForm({ data, exam, onSubmit, pending, bypassing }: {
-  data: ExamView; exam: OpenExam; onSubmit: (a: Answers) => void; pending: boolean; bypassing: Bypassing
+/** The open exam's unsent answers, and whether that exam took the place of one that had some. */
+type Unsent = { answers: Answers; replaced: boolean; onAnswer: (question: string, answer: number | string) => void }
+
+/** The exam that was open last, as `Unsent` has it. */
+type Held = { exam: ExamIdentity; answers: Answers; replaced: boolean }
+
+/** What the page holds after it reads `data`. Submitted answers are no longer unsent. Otherwise it keeps what it has until a
+ *  different exam is open, as the same one may open again. */
+function heldAfter(before: Held | null, data: ExamView): Held | null {
+  const held = before && !isSubmitted(before.exam, data) ? before : null
+  return data.exam ? heldFor(held, examIdentity(data, data.exam)) : held
+}
+
+/** `held` if it is for `exam`, the one now open; otherwise no answers. */
+function heldFor(held: Held | null, exam: ExamIdentity): Held {
+  if (held && identityKey(held.exam) === identityKey(exam)) return held
+  return { exam, answers: {}, replaced: held !== null && hasAnswers(held.answers) }
+}
+
+/** The unsent answers of this visit, which belong to one exam. Each view this visit reads (`data`, none until its first) is
+ *  checked once, in the render that first has it, so no form shows another exam's answers. */
+function useUnsent(data: ExamView | undefined): Unsent {
+  const [held, setHeld] = useState<Held | null>(null)
+  const [checked, setChecked] = useState<ExamView>()
+  if (data && data !== checked) {
+    setChecked(data)
+    setHeld(heldAfter(held, data))
+  }
+  return {
+    answers: held?.answers ?? {}, replaced: held?.replaced ?? false,
+    onAnswer: (question, answer) => setHeld((h) => h && { ...h, answers: { ...h.answers, [question]: answer } }),
+  }
+}
+
+function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pending, bypassing }: {
+  data: ExamView; exam: OpenExam; unsent: Unsent; onSubmit: (a: Answers) => void; pending: boolean; bypassing: Bypassing
 }) {
-  const [answers, setAnswers] = useState<Answers>({})
   const chat = chatTarget(data, data.attempt)
   const ready = isAnswered(exam.questions, answers, data.bypassed) && !pending
   return (
@@ -164,7 +196,7 @@ function AttemptForm({ data, exam, onSubmit, pending, bypassing }: {
       <ol className="space-y-6">
         {exam.questions.map((q) => (
           <Question key={q.id} q={q} bypassing={bypassing} chat={chat} tipCap={data.tip_cap} chats={exam.chat}
-            value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} />
+            value={answers[q.id]} onChange={(v) => onAnswer(q.id, v)} />
         ))}
       </ol>
       <button type="submit" disabled={!ready} className="rounded border px-4 py-2 disabled:opacity-50">Submit answers</button>
@@ -205,7 +237,7 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
   return { changed, error, pending: submit.isPending, submit: (a) => submit.mutate(a), bypassing: { bypassed: data?.bypassed ?? null, toggle } }
 }
 
-type ViewProps = { data: ExamView; answer: Answering }
+type ViewProps = { data: ExamView; answer: Answering; unsent: Unsent }
 
 /** The last refresh of the exam: whether it failed, so the page can be out of date, and how to try again. */
 type Refresh = { failed: boolean; again: () => void }
@@ -233,13 +265,13 @@ function PassedView({ data }: ViewProps) {
   )
 }
 
-function OpenView({ data, answer }: ViewProps) {
+function OpenView({ data, answer, unsent }: ViewProps) {
   return (
     <>
       <Attempts data={data} />
       {data.exam && (
-        <AttemptForm key={`${data.attempt}-${data.head_sha}`} data={data} exam={data.exam} pending={answer.pending}
-          onSubmit={answer.submit} bypassing={answer.bypassing} />
+        <AttemptForm key={identityKey(examIdentity(data, data.exam))} data={data} exam={data.exam} unsent={unsent}
+          pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} />
       )}
     </>
   )
@@ -259,10 +291,16 @@ function RefreshFailed({ open, again }: { open: boolean; again: () => void }) {
   )
 }
 
-function Notices({ data: { debt, state }, answer, refresh }: ViewProps & { refresh: Refresh }) {
+/** Shown while the exam that replaced one with unsent answers is open. */
+function NewExam({ open, unsent }: { open: boolean; unsent: Unsent }) {
+  return open && unsent.replaced && <p role="status">This is a new exam. Your earlier answers weren't carried over.</p>
+}
+
+function Notices({ data: { debt, state }, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
   return (
     <>
       {refresh.failed && <RefreshFailed open={state === 'open'} again={refresh.again} />}
+      <NewExam open={state === 'open'} unsent={unsent} />
       {debt && <p className="font-medium">Debt exam</p>}
       {answer.changed && !refresh.failed && <p role="alert">The exam has changed; it was reloaded.</p>}
       {answer.error && <p role="alert" className="text-failed-fg">{answer.error}</p>}
@@ -308,7 +346,7 @@ function useSelectionQuote(attempt: number | undefined) {
   return quote
 }
 
-function ExamBody({ data, answer, refresh }: ViewProps & { refresh: Refresh }) {
+function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
   const View = STATE_VIEWS[data.state]
   const chats = generalChats(data)
   const quote = useSelectionQuote(chats.findLast((c) => c.chat)?.target.attempt)
@@ -319,8 +357,8 @@ function ExamBody({ data, answer, refresh }: ViewProps & { refresh: Refresh }) {
       <div className={chatOpen ? 'md:pr-96' : undefined}>
         <main className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-20">
           <h1 className="text-lg font-semibold">Exam for {data.repo} #{data.pr}</h1>
-          <Notices data={data} answer={answer} refresh={refresh} />
-          {View && <View data={data} answer={answer} />}
+          <Notices data={data} answer={answer} unsent={unsent} refresh={refresh} />
+          {View && <View data={data} answer={answer} unsent={unsent} />}
         </main>
       </div>
       {chats.length > 0 && <GeneralChat chats={chats} open={chatOpen} setOpen={setChatOpen} />}
@@ -343,10 +381,12 @@ export function ExamPage() {
 /** One visit to one exam: it shows nothing an earlier visit read, except that a debt exam now gone was a debt. */
 function ExamVisit({ owner, name, pr }: { owner: string; name: string; pr: string }) {
   const { exam, loaded } = useExam(owner, name, pr)
+  const data = loaded ? exam.data : undefined
   const answer = useAnswerExam(owner, name, pr, exam.data)
+  const unsent = useUnsent(data)
   if (!loaded && exam.isError && exam.isFetchedAfterMount) {
     return <ExamError error={exam.error} exam={`${owner}/${name}#${pr}`} last={exam.data} />
   }
-  if (!loaded || !exam.data) return <p className="p-4 text-ink-muted">loading exam…</p>
-  return <ExamBody data={exam.data} answer={answer} refresh={{ failed: exam.isError, again: () => void exam.refetch() }} />
+  if (!data) return <p className="p-4 text-ink-muted">loading exam…</p>
+  return <ExamBody data={data} answer={answer} unsent={unsent} refresh={{ failed: exam.isError, again: () => void exam.refetch() }} />
 }
