@@ -199,7 +199,7 @@ test('the measures reject what is too faint, and what they cannot measure', asyn
 })
 
 const title = (page: Page) => page.getByRole('heading', { level: 1 })
-const messages = (page: Page) => page.getByRole('status').locator('../..')
+const messages = (page: Page) => page.getByRole('status').locator('../../..')
 for (const width of [1280, 390]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(async ({ page }) => {
