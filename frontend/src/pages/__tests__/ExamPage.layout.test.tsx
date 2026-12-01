@@ -240,6 +240,7 @@ describe('exam text', () => {
   const graded = (prompt: string, result: object) => examView([], { state: 'passed', exam: null, attempts: [
     keptAttempt(1, [keptQuestion({ id: 'q1', type: 'text', prompt })], { passed: true, score: 0.5, max: 1, questions: [{ id: 'q1', concept: 'retry', points: 0.5, ...result }] }),
   ] })
+  const shownScore = 'Attempt 1 · Score 0.5 / 1'
   const F = '```'
   // what it shows, if that isn't the text as written, its inline code and its code boxes
   type Shown = { shown?: string; inline?: string[]; boxes?: string[] }
@@ -269,8 +270,9 @@ describe('exam text', () => {
     ['code after the opening fence', `${F}const a = 1\nretry()\n${F}`, {}],
     ['longer and indented fences', `${F}\`\na\n${F}\`\n  ${F}\n  b\n  ${F}`, {}],
   ])('shows %s the same in prompts, explanations and feedback', async (_, written, { shown = written, inline = [], boxes = [] }) => {
-    await openPage(graded(written, { explanation: written, feedback: written }), '0.5 / 1')
-    const card = screen.getByText('0.5 / 1').closest('li')!
+    await openPage(graded(written, { explanation: written, feedback: written }), shownScore)
+    const card = screen.getByRole('heading', { name: 'Question 1 of attempt 1' }).closest('li')!
+    expect(within(card).getByText('0.5 / 1')).toBeInTheDocument()
     const places = [...card.querySelectorAll('*')].filter((el) => el.textContent === shown && el.parentElement!.textContent !== shown)
     expect(places).toHaveLength(3)
     for (const place of places) {
@@ -291,7 +293,7 @@ describe('exam text', () => {
 
   it('puts a fenced block in a labelled box that can be focused, tied to its question, and not in a paragraph', async () => {
     const block = `${F}\nretry()\n${F}`
-    await openPage(graded(block, { explanation: block, feedback: block }), '0.5 / 1')
+    await openPage(graded(block, { explanation: block, feedback: block }), shownScore)
     const boxes = screen.getAllByRole('group', { name: 'Code' })
     expect(boxes).toHaveLength(3)
     for (const box of boxes) {

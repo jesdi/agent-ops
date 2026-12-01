@@ -41,21 +41,65 @@ const headingId = (attempt: number, n: number) => `question-${attempt}-${n}`
 
 const promptId = (heading: string) => `${heading}-prompt`
 
-/** Question `n` of an attempt, as a card: its heading, which its links go to and which describes its controls, the help it
- *  had, and its prompt. A submitted attempt (`kept`) has a title of its own, and can be on the page with others. */
-function QuestionCard({ q, n, attempt, help, kept = false, children }: {
-  q: ExamQuestion; n: number; attempt: number; help: Help | undefined; kept?: boolean; children: ReactNode
+/** A submitted question's name; only screen readers get its attempt, as several can be on the page. */
+function KeptName({ n, attempt }: { n: number; attempt: number }) {
+  return <>Question {n}{' '}<span className="sr-only">of attempt {attempt}</span></>
+}
+
+/** How a question's points look: full, partial or no marks. */
+const MARKS = {
+  full: { look: 'bg-mark-full-bg text-mark-full-fg', icon: <path d="M3 8.5l3.5 3.5L13 4.5" /> },
+  partial: { look: 'bg-mark-partial-bg text-mark-partial-fg', icon: <><circle cx="8" cy="8" r="6" /><path d="M8 2a6 6 0 0 0 0 12z" fill="currentColor" /></> },
+  none: { look: 'bg-mark-none-bg text-mark-none-fg', icon: <path d="M3 3l10 10M13 3L3 13" /> },
+}
+
+const markOf = (points: number) => (points >= 1 ? MARKS.full : points > 0 ? MARKS.partial : MARKS.none)
+
+/** A question's points, with their icon. */
+function Mark({ points }: { points: number }) {
+  const { look, icon } = markOf(points)
+  return (
+    <span className={`flex shrink-0 items-center gap-1 rounded px-2 text-[0.8125rem] leading-6 font-semibold ${look}`}>
+      <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" className="size-3 shrink-0">{icon}</svg>
+      {points} / 1
+    </span>
+  )
+}
+
+/** The points a question was graded with: none when it was bypassed, or when none were served. */
+const pointsOf = (r: ExamResultQuestion | undefined) => (r?.help === 'bypassed' ? null : r?.points ?? null)
+
+const Concept = ({ id }: { id: string }) => <span className="min-w-0 font-mono text-[0.8125rem] wrap-anywhere">{id}</span>
+
+/** The top of a question: its heading, which its links go to and which describes its controls, its concept once graded (`r`),
+ *  the help it had, and its points. A submitted one's heading (`h3`, or `h4` in a row) has a name of its own. Nothing links
+ *  to a row's, and there it would take the focus, and in some browsers the click, from the row. */
+function QuestionHead({ n, attempt, help, r, as: Heading = 'h2' }: {
+  n: number; attempt: number; help: Help | undefined; r?: ExamResultQuestion; as?: 'h2' | 'h3' | 'h4'
+}) {
+  const points = pointsOf(r)
+  return (
+    <div className="flex min-w-0 grow items-start justify-between gap-3">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <Heading id={headingId(attempt, n)} tabIndex={Heading === 'h4' ? undefined : -1} className="scroll-mt-6 text-sm font-semibold text-ink-muted">
+          {Heading === 'h2' ? `Question ${n}` : <KeptName n={n} attempt={attempt} />}
+        </Heading>{' '}
+        {r && <><Concept id={r.concept} />{' '}</>}
+        <HelpBadge help={help} />
+      </div>{' '}
+      {points !== null && <Mark points={points} />}
+    </div>
+  )
+}
+
+/** Question `n` of an attempt, as a card: its head, then its prompt. A submitted one is `kept`. */
+function QuestionCard({ q, n, attempt, help, r, kept = false, children }: {
+  q: ExamQuestion; n: number; attempt: number; help: Help | undefined; r?: ExamResultQuestion; kept?: boolean; children: ReactNode
 }) {
   const id = headingId(attempt, n)
-  const Heading = kept ? 'h3' : 'h2'
   return (
     <li className="space-y-4 wrap-anywhere rounded-lg border border-border bg-surface-raised p-4 @3xl:p-6" {...quotes(attempt, q.id)}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <Heading id={id} tabIndex={-1} className="scroll-mt-6 text-sm font-semibold text-ink-muted">
-          Question {n}{kept && <>{' '}<span className="sr-only">of attempt {attempt}</span></>}
-        </Heading>
-        <HelpBadge help={help} />
-      </div>
+      <QuestionHead n={n} attempt={attempt} help={help} r={r} as={kept ? 'h3' : 'h2'} />
       <ExamText id={promptId(id)} text={q.prompt} describedBy={id} className="font-medium" />
       {children}
     </li>
@@ -112,61 +156,143 @@ function BypassButton({ bypassed, describedBy, onToggle }: { bypassed: boolean; 
   )
 }
 
+/** One text of a result, under its title. */
+function Titled({ title, text, heading, className = '' }: { title: string; text: string; heading: string; className?: string }) {
+  return (
+    <div className={`space-y-1 ${className}`}>
+      <p className="text-xs font-semibold text-ink-muted">{title}</p>
+      <ExamText text={text} describedBy={heading} />
+    </div>
+  )
+}
+
 /** A graded question's explanation, the grader's feedback under it, and its hunk: each only where the result has it.
  *  `heading` is the id of the question's heading. */
 function Explained({ r, heading }: { r: ExamResultQuestion; heading: string }) {
   return (
     <>
-      {r.explanation && <ExamText text={r.explanation} describedBy={heading} />}
-      {r.feedback && <ExamText text={r.feedback} describedBy={heading} className="text-sm" />}
+      {r.explanation && <Titled title="Explanation" text={r.explanation} heading={heading} />}
+      {r.feedback && <Titled title="Feedback" text={r.feedback} heading={heading} className="border-l-2 border-ink-muted pl-3 text-sm" />}
       {r.hunk && <Diff hunk={r.hunk} describedBy={heading} />}
     </>
   )
 }
 
-/** The score line of a graded attempt: the verdict, the points, and the bypassed questions left out of them. */
-function scoreLine(result: ExamResult) {
-  const bypassed = result.questions.filter((m) => m.help === 'bypassed').map((m) => m.concept)
-  const note = bypassed.length ? [`bypassed: ${bypassed.join(', ')}`] : []
-  return [result.passed ? 'Passed' : 'Failed', `Score ${result.score} / ${result.max}`, ...note].join(' · ')
+/** A submitted question of `chat.attempt`: its number, its result once graded, and its thread. */
+type Kept = { q: ExamQuestion; n: number; r: ExamResultQuestion | undefined; chat: ChatTarget; tipCap: number; chats: boolean }
+
+/** A question without points, such as a bypassed one, has neither full marks nor anything to review. */
+const hasFullMarks = ({ r }: Kept) => (pointsOf(r) ?? 0) >= 1
+const isToReview = ({ r }: Kept) => (pointsOf(r) ?? 1) < 1
+
+/** The links to the questions under 1 point, each with its concept and points. */
+function ToReview({ questions }: { questions: Kept[] }) {
+  if (questions.length === 0) return null
+  return (
+    <div className="space-y-1.5">
+      <h3 className="text-sm font-semibold">To review</h3>
+      <ul>
+        {questions.map(({ n, r, chat: { attempt } }) => (
+          <li key={n} className="flex items-center justify-between gap-3 border-t">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+              <a href={`#${headingId(attempt, n)}`} className="flex min-h-11 items-center rounded underline underline-offset-3">
+                <span><KeptName n={n} attempt={attempt} /></span>
+              </a>{' '}
+              <Concept id={r!.concept} />
+            </div>{' '}
+            <Mark points={pointsOf(r)!} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
-/** A submitted attempt: each question with its outcome line (its points once graded) and its explanation, then its thread. */
-function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
-  const results = new Map((kept.result?.questions ?? []).map((r) => [r.id, r]))
-  const chat = chatTarget(data, kept.attempt)
+/** The start of a graded attempt: the served verdict, the score, the bypassed questions left out of it, and what to review. */
+function Summary({ attempt, result, questions }: { attempt: number; result: ExamResult; questions: Kept[] }) {
+  const bypassed = result.questions.filter((m) => m.help === 'bypassed').map((m) => m.concept)
+  const note = bypassed.length ? [`bypassed: ${bypassed.join(', ')}`] : []
   return (
-    <section className="space-y-3">
-      <h2 className="font-medium">Attempt {kept.attempt}{kept.result && ` · ${scoreLine(kept.result)}`}</h2>
-      <ol className="space-y-5">
-        {kept.questions.map((q, i) => (
-          <KeptQuestion key={q.id} q={q} n={i + 1} r={results.get(q.id)} chat={chat} tipCap={data.tip_cap} chats={kept.chat} />
-        ))}
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 wrap-anywhere">
+        <h2 className="text-2xl font-semibold">{result.passed ? 'Passed' : 'Failed'}</h2>
+        <p>{[`Attempt ${attempt}`, `Score ${result.score} / ${result.max}`, ...note].join(' · ')}</p>
+      </div>
+      {!result.passed && <p className="text-sm">To pass, you need at least 80% and every <em>why</em> question right.</p>}
+      <ToReview questions={questions.filter(isToReview)} />
+    </div>
+  )
+}
+
+/** The result of a submitted attempt: none while it is graded, whatever is served. */
+const resultOf = (data: ExamView, { attempt, result }: ExamAttempt) =>
+  (data.state === 'grading' && attempt === data.attempt ? null : result)
+
+/** A submitted attempt: its summary once graded, its questions as cards, then those with full marks as rows. */
+function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
+  const result = resultOf(data, kept)
+  const results = new Map(result?.questions.map((r) => [r.id, r]))
+  const chat = chatTarget(data, kept.attempt)
+  const questions = kept.questions.map((q, i): Kept =>
+    ({ q, n: i + 1, r: results.get(q.id), chat, tipCap: data.tip_cap, chats: kept.chat }))
+  return (
+    <section className="space-y-5">
+      {result ? <Summary attempt={kept.attempt} result={result} questions={questions} /> : <h2 className="font-medium">Attempt {kept.attempt}</h2>}
+      <ol className="space-y-5 empty:hidden">
+        {questions.filter((k) => !hasFullMarks(k)).map((k) => <KeptQuestion key={k.q.id} {...k} />)}
       </ol>
+      <FullMarks questions={questions.filter(hasFullMarks)} />
     </section>
   )
 }
 
-/** A submitted question: its help (the flags sealed at submit once graded), its points, its explanation, and its thread. */
-function KeptQuestion({ q, n, r, chat, tipCap, chats }: {
-  q: ExamQuestion; n: number; r: ExamResultQuestion | undefined; chat: ChatTarget; tipCap: number; chats: boolean
-}) {
-  const heading = headingId(chat.attempt, n)
+function KeptThread({ q, n, chat, tipCap, chats }: Kept) {
+  return <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={headingId(chat.attempt, n)} />
+}
+
+/** A submitted question as a card: its help (the flags sealed at submit once graded), its points, why, and its thread. */
+function KeptQuestion(kept: Kept) {
+  const { q, n, r, chat: { attempt } } = kept
   return (
-    <QuestionCard q={q} n={n} attempt={chat.attempt} help={r ? r.help : openHelp(q)} kept>
-      {r && <Outcome r={r} heading={heading} />}
-      <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={heading} />
+    <QuestionCard q={q} n={n} attempt={attempt} help={r ? r.help : openHelp(q)} r={r} kept>
+      {r && <Explained r={r} heading={headingId(attempt, n)} />}
+      <KeptThread {...kept} />
     </QuestionCard>
   )
 }
 
-/** A graded question's points (none for a bypassed one), then its explanation. */
-function Outcome({ r, heading }: { r: ExamResultQuestion; heading: string }) {
+function FullMarks({ questions }: { questions: Kept[] }) {
+  if (questions.length === 0) return null
   return (
-    <>
-      {r.points != null && <p className="text-sm text-ink-muted">{r.points} / 1</p>}
-      <Explained r={r} heading={heading} />
-    </>
+    <div className="space-y-2">
+      <h3 className="text-sm font-semibold">Full marks</h3>
+      <ol>{questions.map((k) => <FullMarksRow key={k.q.id} {...k} />)}</ol>
+    </div>
+  )
+}
+
+/** A question with full marks, as a row that opens to its prompt and thread. Its thread stays mounted while it is closed, so a
+ *  running reply is still followed. Its top takes no selection: that would also open or close it, and quote into a closed
+ *  row. With no thread and no Ask there is nothing to open, so it only adds its prompt. */
+function FullMarksRow(kept: Kept) {
+  const { q, n, r, chat: { attempt }, chats } = kept
+  const id = headingId(attempt, n)
+  const head = <QuestionHead n={n} attempt={attempt} help={r?.help} r={r} as="h4" />
+  const prompt = <ExamText id={promptId(id)} text={q.prompt} describedBy={id} className="font-medium" />
+  return (
+    <li className="wrap-anywhere border-t last:border-b" {...quotes(attempt, q.id)}>
+      {chats || q.thread.length > 0 ? (
+        <details className="group/row">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded px-1 py-1.5 select-none hover:bg-surface-raised [&::-webkit-details-marker]:hidden">
+            <span className="transition-transform group-open/row:rotate-90"><Chevron expanded={false} /></span>
+            {head}
+          </summary>
+          <div className="space-y-4 px-1 pt-1 pb-5 @3xl:pl-6.5">{prompt}<KeptThread {...kept} /></div>
+        </details>
+      ) : (
+        <div className="space-y-1 px-1 py-2.5">{head}{prompt}</div>
+      )}
+    </li>
   )
 }
 

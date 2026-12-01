@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { contrast, rgb } from './contrast.js'
 
 // Code and diffs on the exam page (exam-page-redesign requirements 4, 7, 9 and 13). Every exam response is routed here, and
 // made up. What they look like, how they scroll and what a real selection quotes are measured.
@@ -96,28 +97,13 @@ test('images and links appear as written, with no request', async ({ page }) => 
     expect(await text.evaluate((el) => (el as HTMLElement).innerText)).toBe(WRITTEN)
     expect(await height(text)).toBeCloseTo(5 * parseFloat(await css(text, 'line-height')), 0)
   }
-  expect(await page.locator('main :is(img, a)').count()).toBe(0)
+  // the only links are the ones to review
+  expect(await page.locator('main a').evaluateAll((all) => all.map((a) => a.getAttribute('href')))).toEqual(['#question-1-1', '#question-1-2'])
+  expect(await page.locator('main img').count()).toBe(0)
   await page.evaluate("fetch('/favicon.svg?last')")   // anything the page asked for while it showed the text came before this
   await expect.poll(() => requests.some((url) => url.endsWith('?last'))).toBe(true)
   expect(requests.filter((url) => url.includes('example.com'))).toEqual([])
 })
-
-/** A colour as sRGB numbers, whichever way the browser writes it. */
-const rgb = (page: Page, colour: string) => page.evaluate((value) => {
-  const context = document.createElement('canvas').getContext('2d')!
-  context.fillStyle = value
-  context.fillRect(0, 0, 1, 1)
-  return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3)
-}, colour)
-
-const luminance = (colour: number[]) => {
-  const [r, g, b] = colour.map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
-}
-const contrast = (a: number[], b: number[]) => {
-  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
-  return (light! + 0.05) / (dark! + 0.05)
-}
 
 const DIFF = {
   light: { add: ['#e3f5ea', '#14532d'], del: ['#fce9eb', '#841f31'] },

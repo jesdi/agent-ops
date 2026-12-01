@@ -4,7 +4,8 @@
    text-ink-muted, border-border, bg-surface-attention (Needs you zone), and
    {bg,text,border}-{running,waiting,failed,parked}-{bg,fg}.
    Status hues mean state and nothing else: running, waiting on you, failed, parked.
-   Diff lines have their own: {bg,text}-diff-{add,del}-{bg,fg}. */
+   Diff lines and exam marks have their own: {bg,text}-diff-{add,del}-{bg,fg} and
+   {bg,text}-mark-{full,partial,none}-{bg,fg}. */
 @theme {
   /* Tokens only: Tailwind's default palette is deleted, so a raw class such
      as bg-blue-500 generates nothing. */
@@ -28,6 +29,13 @@
   --color-failed-fg: #991b1b;
   --color-parked-bg: #ede9fe;
   --color-parked-fg: #5b21b6;
+
+  --color-mark-full-bg: #dcf2ec;
+  --color-mark-full-fg: #115e4c;
+  --color-mark-partial-bg: #fbeccb;
+  --color-mark-partial-fg: #7c4a03;
+  --color-mark-none-bg: #fbe3e7;
+  --color-mark-none-fg: #942339;
 
   --color-diff-add-bg: #e3f5ea;
   --color-diff-add-fg: #14532d;
@@ -71,6 +79,13 @@
     --color-failed-fg: #fca5a5;
     --color-parked-bg: #291f45;
     --color-parked-fg: #c4b5fd;
+
+    --color-mark-full-bg: #12322b;
+    --color-mark-full-fg: #7fe0c4;
+    --color-mark-partial-bg: #35290f;
+    --color-mark-partial-fg: #f0c766;
+    --color-mark-none-bg: #3a1a23;
+    --color-mark-none-fg: #f8abb9;
 
     --color-diff-add-bg: #12291d;
     --color-diff-add-fg: #a7ecc1;
