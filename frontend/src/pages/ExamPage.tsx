@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
@@ -8,6 +8,7 @@ import {
   answerTo, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, validAnswers,
   type Answers, type Draft, type ExamIdentity, type StoredDraft,
 } from '../lib/examDraft'
+import { PRIMARY } from '../lib/controls'
 import { chip } from '../lib/tone'
 import { CODE, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
 
@@ -31,57 +32,78 @@ function HelpBadge({ help }: { help: Help | undefined }) {
   return help ? <span className={help === 'bypassed' ? chip.parked : chip.waiting}>{help}</span> : null
 }
 
-/** A question's prompt, as the title of its item, with the help it had; a badge that wraps starts its own line flush left. */
-function Prompt({ q, help, id }: { q: ExamQuestion; help: Help | undefined; id?: string }) {
-  return <p id={id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-medium"><span>{q.prompt}</span><HelpBadge help={help} /></p>
+/** The id of a question's heading, and the start of its other ids: its attempt, as attempts can share question ids, and
+ *  its number, as an id can hold any text. */
+const headingId = (attempt: number, n: number) => `question-${attempt}-${n}`
+
+const promptId = (heading: string) => `${heading}-prompt`
+
+/** Question `n` of an attempt, as a card: its heading, which its links go to and which describes its controls, the help it
+ *  had, and its prompt. A submitted attempt (`kept`) has a title of its own, and can be on the page with others. */
+function QuestionCard({ q, n, attempt, help, kept = false, children }: {
+  q: ExamQuestion; n: number; attempt: number; help: Help | undefined; kept?: boolean; children: ReactNode
+}) {
+  const id = headingId(attempt, n)
+  const Heading = kept ? 'h3' : 'h2'
+  return (
+    <li className="space-y-4 wrap-anywhere rounded-lg border border-border bg-surface-raised p-4 @3xl:p-6" {...quotes(attempt, q.id)}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Heading id={id} tabIndex={-1} className="scroll-mt-6 text-sm font-semibold text-ink-muted">
+          Question {n}{kept && <>{' '}<span className="sr-only">of attempt {attempt}</span></>}
+        </Heading>
+        <HelpBadge help={help} />
+      </div>
+      <p id={promptId(id)} className="font-medium">{q.prompt}</p>
+      {children}
+    </li>
+  )
 }
 
 /** An open question: its answer, its actions (Tip, Ask, Bypass) in one row, and its thread. */
-function Question({ q, value, onChange, bypassing, chat, tipCap, chats }: {
-  q: ExamQuestion; value: number | string | undefined; onChange: (v: number | string) => void; bypassing: Bypassing
+function Question({ q, n, value, onChange, bypassing, chat, tipCap, chats }: {
+  q: ExamQuestion; n: number; value: number | string | undefined; onChange: (v: number | string) => void; bypassing: Bypassing
   chat: ChatTarget; tipCap: number; chats: boolean
 }) {
-  const promptId = `prompt-${q.id}`
+  const heading = headingId(chat.attempt, n)
   const bypassed = bypassing.bypassed === q.id
   const draft = typeof value === 'string' ? value : ''
   return (
-    <li className="space-y-2" {...quotes(chat.attempt, q.id)}>
-      <Prompt id={promptId} q={q} help={bypassed ? 'bypassed' : openHelp(q)} />
-      <Answer q={q} promptId={promptId} value={value} draft={draft} onChange={onChange} />
-      <ExamThread q={q} draft={draft} target={chat} tipCap={tipCap} chat={chats}>
-        <BypassButton bypassed={bypassed} onToggle={() => bypassing.toggle(q.id)} />
+    <QuestionCard q={q} n={n} attempt={chat.attempt} help={bypassed ? 'bypassed' : openHelp(q)}>
+      <Answer q={q} heading={heading} value={value} draft={draft} onChange={onChange} />
+      <ExamThread q={q} draft={draft} target={chat} tipCap={tipCap} chat={chats} describedBy={heading}>
+        <BypassButton bypassed={bypassed} describedBy={heading} onToggle={() => bypassing.toggle(q.id)} />
       </ExamThread>
-    </li>
+    </QuestionCard>
   )
 }
 
 /** The help an unsubmitted question has had so far. */
 const openHelp = (q: ExamQuestion): Help => (q.assisted ? 'assisted' : null)
 
-function Answer({ q, promptId, value, draft, onChange }: {
-  q: ExamQuestion; promptId: string; value: number | string | undefined; draft: string; onChange: (v: number | string) => void
+function Answer({ q, heading, value, draft, onChange }: {
+  q: ExamQuestion; heading: string; value: number | string | undefined; draft: string; onChange: (v: number | string) => void
 }) {
   if (q.type !== 'choice') {
     return (
-      <textarea aria-labelledby={promptId} rows={4} value={draft} onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded border border-ink-muted bg-transparent p-2" />
+      <textarea aria-labelledby={promptId(heading)} aria-describedby={heading} rows={4} value={draft} onChange={(e) => onChange(e.target.value)}
+        className="block w-full rounded border border-ink-muted bg-transparent p-2" />
     )
   }
   return (
-    <div role="radiogroup" aria-labelledby={promptId} className="space-y-1">
+    <div role="radiogroup" aria-labelledby={promptId(heading)} aria-describedby={heading} className="space-y-2">
       {(q.options ?? []).map((option, i) => (
-        <label key={option} className="flex items-center gap-2 py-1">
-          <input type="radio" name={q.id} checked={value === i} onChange={() => onChange(i)} />
-          {option}
+        <label key={option} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border px-3 py-2.5 hover:border-ink-muted has-checked:border-ink has-checked:bg-surface has-checked:inset-ring has-checked:inset-ring-ink">
+          <input type="radio" name={heading} checked={value === i} onChange={() => onChange(i)} className="mt-0.75 size-4.5 shrink-0 accent-ink" />
+          <span className="min-w-0">{option}</span>
         </label>
       ))}
     </div>
   )
 }
 
-function BypassButton({ bypassed, onToggle }: { bypassed: boolean; onToggle: () => void }) {
+function BypassButton({ bypassed, describedBy, onToggle }: { bypassed: boolean; describedBy: string; onToggle: () => void }) {
   return (
-    <button type="button" onClick={onToggle} className="rounded border px-2 py-1 text-sm">
+    <button type="button" aria-describedby={describedBy} onClick={onToggle} className="rounded border px-2 py-1 text-sm">
       {bypassed ? 'Undo bypass' : 'Bypass'}
     </button>
   )
@@ -112,9 +134,9 @@ function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
   return (
     <section className="space-y-3">
       <h2 className="font-medium">Attempt {kept.attempt}{kept.result && ` · ${scoreLine(kept.result)}`}</h2>
-      <ol className="space-y-6">
-        {kept.questions.map((q) => (
-          <KeptQuestion key={q.id} q={q} r={results.get(q.id)} chat={chat} tipCap={data.tip_cap} chats={kept.chat} />
+      <ol className="space-y-5">
+        {kept.questions.map((q, i) => (
+          <KeptQuestion key={q.id} q={q} n={i + 1} r={results.get(q.id)} chat={chat} tipCap={data.tip_cap} chats={kept.chat} />
         ))}
       </ol>
     </section>
@@ -122,15 +144,14 @@ function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
 }
 
 /** A submitted question: its help (the flags sealed at submit once graded), its points, its explanation, and its thread. */
-function KeptQuestion({ q, r, chat, tipCap, chats }: {
-  q: ExamQuestion; r: ExamResultQuestion | undefined; chat: ChatTarget; tipCap: number; chats: boolean
+function KeptQuestion({ q, n, r, chat, tipCap, chats }: {
+  q: ExamQuestion; n: number; r: ExamResultQuestion | undefined; chat: ChatTarget; tipCap: number; chats: boolean
 }) {
   return (
-    <li className="space-y-2" {...quotes(chat.attempt, q.id)}>
-      <Prompt q={q} help={r ? r.help : openHelp(q)} />
+    <QuestionCard q={q} n={n} attempt={chat.attempt} help={r ? r.help : openHelp(q)} kept>
       {r && <Outcome r={r} />}
-      <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} />
-    </li>
+      <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={headingId(chat.attempt, n)} />
+    </QuestionCard>
   )
 }
 
@@ -149,11 +170,68 @@ function Attempts({ data }: { data: ExamView }) {
   return data.attempts.map((a) => <AttemptReview key={a.attempt} data={data} kept={a} />)
 }
 
-function isAnswered(questions: ExamQuestion[], answers: Answers, bypassed: string | null) {
-  return questions.every((q) => q.id === bypassed || isAnswer(answerTo(answers, q.id)))
+type OpenExam = NonNullable<ExamView['exam']>
+
+type QuestionStatus = 'Answered' | 'Not answered' | 'Bypassed'
+
+/** A question's status; it is ready unless it is not answered. An answer to the bypassed question is kept, but not used. */
+function statusOf(q: ExamQuestion, answers: Answers, bypassed: string | null): QuestionStatus {
+  if (q.id === bypassed) return 'Bypassed'
+  return isAnswer(answerTo(answers, q.id)) ? 'Answered' : 'Not answered'
 }
 
-type OpenExam = NonNullable<ExamView['exam']>
+/** A question of the open exam in the progress: its number, the link to it, and its status. */
+type Progress = { n: number; href: string; status: QuestionStatus }
+
+/** The open exam's progress, in the served order: Submit, "Still to answer:" and the outline all use this. */
+const progressOf = (data: ExamView, exam: OpenExam, answers: Answers): Progress[] =>
+  exam.questions.map((q, i) => ({ n: i + 1, href: `#${headingId(data.attempt, i + 1)}`, status: statusOf(q, answers, data.bypassed) }))
+
+const isReady = ({ status }: Progress) => status !== 'Not answered'
+
+/** Links to the questions that aren't ready, or says that every one is. */
+function Missing({ progress }: { progress: Progress[] }) {
+  if (progress.every(isReady)) return <p className="text-sm">Every question is ready.</p>
+  return (
+    <p className="flex flex-wrap items-center gap-1 text-sm">
+      <span>Still to answer:</span>
+      {progress.filter((p) => !isReady(p)).map(({ n, href }) => (
+        <a key={n} href={href} aria-label={`Question ${n}`} className="min-w-7 rounded py-1 text-center underline underline-offset-3">{n}</a>
+      ))}
+    </p>
+  )
+}
+
+const SEGMENT: Record<QuestionStatus, string> = {
+  Answered: 'border-ink bg-ink',
+  Bypassed: 'border-ink bg-[repeating-linear-gradient(-45deg,var(--color-ink)_0_2px,transparent_2px_4px)]',
+  'Not answered': 'border-ink-muted',
+}
+
+/** The open exam's progress and a link to each question: a sticky outline beside the questions when the page (`main`, not
+ *  the window) is at least 60rem wide, otherwise below them. */
+function Outline({ data, answers }: { data: ExamView; answers: Answers }) {
+  if (data.state !== 'open' || !data.exam) return null
+  const progress = progressOf(data, data.exam, answers)
+  return (
+    <nav aria-label="Questions"
+      className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-6 @min-[60rem]:max-h-[calc(100dvh-6rem)] @min-[60rem]:overflow-y-auto @min-[60rem]:p-1">
+      <p className="text-sm font-semibold">{progress.filter(isReady).length} of {progress.length} ready</p>
+      <div aria-hidden="true" className="flex gap-0.75">
+        {progress.map(({ n, status }) => <span key={n} className={`h-1.5 flex-1 rounded-xs border ${SEGMENT[status]}`} />)}
+      </div>
+      <ol>
+        {progress.map(({ n, href, status }) => (
+          <li key={n}>
+            <a href={href} className="flex min-h-9 items-center justify-between gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-surface-raised">
+              <span>Question {n}</span>{' '}<span className="text-ink-muted">{status}</span>
+            </a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  )
+}
 
 /** What became of unsent answers: the open exam took the place of one that had some, or its own came from a stored draft. */
 type AnswersNotice = 'replaced' | 'restored' | null
@@ -228,16 +306,20 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
   data: ExamView; exam: OpenExam; unsent: Unsent; onSubmit: (a: Answers) => void; pending: boolean; bypassing: Bypassing
 }) {
   const chat = chatTarget(data, data.attempt)
-  const ready = isAnswered(exam.questions, answers, data.bypassed) && !pending
+  const progress = progressOf(data, exam, answers)
+  const ready = progress.every(isReady) && !pending
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (ready) onSubmit(Object.fromEntries(Object.entries(answers).filter(([id]) => id !== data.bypassed))) }} className="space-y-4">
-      <ol className="space-y-6">
-        {exam.questions.map((q) => (
-          <Question key={q.id} q={q} bypassing={bypassing} chat={chat} tipCap={data.tip_cap} chats={exam.chat}
+      <ol className="space-y-5">
+        {exam.questions.map((q, i) => (
+          <Question key={q.id} q={q} n={i + 1} bypassing={bypassing} chat={chat} tipCap={data.tip_cap} chats={exam.chat}
             value={answerTo(answers, q.id)} onChange={(v) => onAnswer(q.id, v)} />
         ))}
       </ol>
-      <button type="submit" disabled={!ready} className="rounded border px-4 py-2 disabled:opacity-50">Submit answers</button>
+      <div className="space-y-4 border-t pt-5">
+        <Missing progress={progress} />
+        <button type="submit" disabled={!ready} className={`${PRIMARY} min-h-11`}>{pending ? 'Submitting…' : 'Submit answers'}</button>
+      </div>
     </form>
   )
 }
@@ -258,7 +340,10 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
   const queryClient = useQueryClient()
   const [changed, setChanged] = useState(false)
   const key = queryKeys.exam(owner, name, pr)
+  // until its 202 is shown, or it fails; unlike the mutation's own state, this counts one that an earlier visit sent
+  const pending = useIsMutating({ mutationKey: key }) > 0
   const submit = useMutation({
+    mutationKey: key,
     mutationFn: ({ exam: { attempt, head_sha }, answers }: Draft) => api.answerExam(owner, name, pr, { attempt, head_sha, answers }),
     onMutate: () => setChanged(false),
     onSuccess: (r, sent) => {
@@ -285,7 +370,11 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
     if (!on || window.confirm('Bypass this question? It will not count toward your score.')) bypass.mutate({ on, question })
   }
   return {
-    changed, error, pending: submit.isPending, submit: (answers) => submit.mutate({ exam: examIdentity(data!, data!.exam!), answers }),
+    changed, error, pending,
+    submit: (answers) => {
+      if (queryClient.isMutating({ mutationKey: key })) return   // a second press, before the page shows the first
+      submit.mutate({ exam: examIdentity(data!, data!.exam!), answers })
+    },
     bypassing: { bypassed: data?.bypassed ?? null, toggle },
   }
 }
@@ -360,16 +449,21 @@ function UnsentNotice({ open, unsent: { notice, clear } }: { open: boolean; unse
   return notice && <p role="status">This is a new exam. Your earlier answers weren't carried over.</p>
 }
 
-function Notices({ data: { debt, state }, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
+function Notices({ data: { state }, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
   return (
     <>
       {refresh.failed && <RefreshFailed open={state === 'open'} again={refresh.again} />}
       <UnsentNotice open={state === 'open'} unsent={unsent} />
-      {debt && <p className="font-medium">Debt exam</p>}
       {answer.changed && !refresh.failed && <p role="alert">The exam has changed; it was reloaded.</p>}
       {answer.error && <p role="alert" className="text-failed-fg">{answer.error}</p>}
     </>
   )
+}
+
+/** Which exam this is: a debt exam, its attempt and its short head SHA, where they exist. */
+function ExamLine({ debt, attempt, head_sha }: ExamView) {
+  const parts = [debt && 'Debt exam', attempt > 0 && `Attempt ${attempt}`, head_sha && `Head ${head_sha.slice(0, 7)}`].filter(Boolean)
+  return parts.length > 0 && <p className="text-sm text-ink-muted">{parts.join(' · ')}</p>
 }
 
 /** Each attempt's general chat the page shows, oldest first: those that take a message now, and those that have one. */
@@ -419,10 +513,19 @@ function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refr
     <QuoteContext.Provider value={quote}>
       {/* on a wide screen an open drawer takes its width from the page, so nothing hides behind it */}
       <div className={chatOpen ? 'md:pr-96' : undefined}>
-        <main className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-20">
-          <h1 className="text-lg font-semibold">Exam for {data.repo} #{data.pr}</h1>
-          <Notices data={data} answer={answer} unsent={unsent} refresh={refresh} />
-          {View && <View data={data} answer={answer} unsent={unsent} />}
+        {/* the layout follows its width, so it has no padding of its own */}
+        <main className="@container">
+          <div className="mx-auto max-w-[46rem] space-y-4 px-4 pt-6 pb-20 @3xl:px-6 @3xl:pt-8 @min-[60rem]:max-w-5xl">
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
+              <ExamLine {...data} />
+            </div>
+            <Notices data={data} answer={answer} unsent={unsent} refresh={refresh} />
+            <div className="space-y-6 @min-[60rem]:grid @min-[60rem]:grid-cols-[minmax(0,44rem)_13.5rem] @min-[60rem]:items-start @min-[60rem]:gap-10 @min-[60rem]:space-y-0">
+              <div className="min-w-0 space-y-8">{View && <View data={data} answer={answer} unsent={unsent} />}</div>
+              <Outline data={data} answers={unsent.answers} />
+            </div>
+          </div>
         </main>
       </div>
       {chats.length > 0 && <GeneralChat chats={chats} open={chatOpen} setOpen={setChatOpen} />}

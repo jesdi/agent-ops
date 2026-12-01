@@ -140,14 +140,16 @@ function ReplyText({ text }: { text: string }) {
     : <p key={i} className="whitespace-pre-wrap">{b.text}</p>))
 }
 
-function Turn({ turn, onRetry }: { turn: Pick<ExamTurn, 'kind' | 'message' | 'text'> & { error: string | null }; onRetry?: () => void }) {
+function Turn({ turn, onRetry, describedBy }: {
+  turn: Pick<ExamTurn, 'kind' | 'message' | 'text'> & { error: string | null }; onRetry?: () => void; describedBy?: string
+}) {
   return (
     <div className="space-y-1 rounded border border-border p-2 text-sm wrap-anywhere">
       {turn.kind !== 'tip' && <p className="whitespace-pre-wrap text-ink-muted">{turn.message}</p>}
       <ReplyText text={turn.text} />
       {turn.error && (
         <p role="alert" className="text-failed-fg">
-          {turn.error} {onRetry && <button type="button" onClick={onRetry} className="rounded border px-2 py-0.5">Retry</button>}
+          {turn.error} {onRetry && <button type="button" aria-describedby={describedBy} onClick={onRetry} className="rounded border px-2 py-0.5">Retry</button>}
         </p>
       )}
     </div>
@@ -159,19 +161,22 @@ const ACTION = 'rounded border px-2 py-1 text-sm disabled:opacity-50'
 type Chat = ReturnType<typeof useChat>
 
 /** "Tip n / cap" while the attempt takes tips (`tips_left` not null), disabled once none is left or a turn runs. */
-function TipButton({ q, tipCap, chat, draft }: { q: ExamQuestion; tipCap: number; chat: Chat; draft: string }) {
+function TipButton({ q, tipCap, chat, draft, describedBy }: {
+  q: ExamQuestion; tipCap: number; chat: Chat; draft: string; describedBy: string
+}) {
   if (q.tips_left === null) return null
   return (
-    <button type="button" disabled={chat.busy || q.tips_left === 0} onClick={() => void chat.run({ kind: 'tip', question: q.id, message: draft })} className={ACTION}>
+    <button type="button" aria-describedby={describedBy} disabled={chat.busy || q.tips_left === 0} onClick={() => void chat.run({ kind: 'tip', question: q.id, message: draft })} className={ACTION}>
       Tip {q.tips} / {tipCap}
     </button>
   )
 }
 
 /** A question's actions in one row (Tip n / cap while the attempt takes tips, Ask while it chats, then `children`) with its
- *  thread inline under them. A failed tip is retried while the attempt takes tips, a failed message while it chats. */
-export function ExamThread({ q, draft, target, tipCap, chat, children }: {
-  q: ExamQuestion; draft: string; target: ChatTarget; tipCap: number; chat: boolean; children?: ReactNode
+ *  thread inline under them. A failed tip is retried while the attempt takes tips, a failed message while it chats.
+ *  `describedBy`, the id of the question's heading, describes each control. */
+export function ExamThread({ q, draft, target, tipCap, chat, describedBy, children }: {
+  q: ExamQuestion; draft: string; target: ChatTarget; tipCap: number; chat: boolean; describedBy: string; children?: ReactNode
 }) {
   const thread = useChat(target, q.thread)
   const [asking, setAsking] = useState(false)
@@ -185,13 +190,16 @@ export function ExamThread({ q, draft, target, tipCap, chat, children }: {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
-        <TipButton q={q} tipCap={tipCap} chat={thread} draft={draft} />
-        {chat && <button type="button" aria-expanded={asking} onClick={() => setAsking((a) => !a)} className={ACTION}>Ask</button>}
+        <TipButton q={q} tipCap={tipCap} chat={thread} draft={draft} describedBy={describedBy} />
+        {chat && <button type="button" aria-describedby={describedBy} aria-expanded={asking} onClick={() => setAsking((a) => !a)} className={ACTION}>Ask</button>}
         {children}
       </div>
-      {chat && asking && <AskBox label="Message about this question" message={message} onChange={setMessage} busy={thread.busy} onSend={() => void send()} />}
+      {chat && asking && (
+        <AskBox label="Message about this question" describedBy={describedBy}
+          message={message} onChange={setMessage} busy={thread.busy} onSend={() => void send()} />
+      )}
       <Refusal chat={thread} />
-      <Turns thread={q.thread} replies={thread.replies} retryFor={retryFor} />
+      <Turns thread={q.thread} replies={thread.replies} retryFor={retryFor} describedBy={describedBy} />
     </div>
   )
 }
@@ -238,25 +246,27 @@ function GeneralSection({ target, thread, chat, titled, onQuote }: GeneralThread
   )
 }
 
-function AskBox({ label, message, onChange, busy, onSend }: {
-  label: string; message: string; onChange: (m: string) => void; busy: boolean; onSend: () => void
+function AskBox({ label, describedBy, message, onChange, busy, onSend }: {
+  label: string; describedBy?: string; message: string; onChange: (m: string) => void; busy: boolean; onSend: () => void
 }) {
   return (
     <div className="flex gap-2">
-      <textarea aria-label={label} rows={2} value={message}
+      <textarea aria-label={label} aria-describedby={describedBy} rows={2} value={message}
         onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 rounded border border-ink-muted bg-transparent p-2" />
-      <button type="button" disabled={busy || !message.trim()} onClick={onSend} className={`self-start ${ACTION}`}>Send</button>
+      <button type="button" aria-describedby={describedBy} disabled={busy || !message.trim()} onClick={onSend} className={`self-start ${ACTION}`}>Send</button>
     </div>
   )
 }
 
 /** The stored thread, then the replies this page has that it doesn't: each finished one not saved yet, then the one that
  *  streams. While a stored turn still runs, it shows its reply from here. One list, so a reply stays in place once saved. */
-function Turns({ thread, replies, retryFor }: { thread: ExamTurn[]; replies: Live[]; retryFor: RetryFor }) {
+function Turns({ thread, replies, retryFor, describedBy }: {
+  thread: ExamTurn[]; replies: Live[]; retryFor: RetryFor; describedBy?: string
+}) {
   const stored = thread.map((t) => {
     const reply = replies.find((r) => r.id === t.id)
     return reply && t.status === 'running' ? { ...t, text: reply.text, error: reply.error } : t
   })
   const unsaved = replies.filter((r) => !thread.some((t) => t.id === r.id))
-  return [...stored, ...unsaved].map((t) => <Turn key={t.id} turn={t} onRetry={retryFor(t)} />)
+  return [...stored, ...unsaved].map((t) => <Turn key={t.id} turn={t} onRetry={retryFor(t)} describedBy={describedBy} />)
 }
