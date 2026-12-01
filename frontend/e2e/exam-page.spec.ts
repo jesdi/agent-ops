@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 
 // The exam page in its own states and failures (exam-page-redesign). Every exam response is routed here, and made up.
 const PAGE = '/exam/acme/parcel-tracker/42'
@@ -107,3 +107,53 @@ test('coming back within 1 second waits for a new read, not the exam read before
   release()
   await expect(page.getByText(Q1)).toBeVisible()
 })
+
+const THREADS: Record<string, (page: Page) => Promise<{ thread: Locator; box: Locator }>> = {
+  'a question thread': async (page) => {
+    const thread = page.getByRole('listitem').filter({ hasText: Q1 })
+    await thread.getByRole('button', { name: 'Ask', exact: true }).click()
+    return { thread, box: thread.getByRole('textbox', { name: 'Message about this question' }) }
+  },
+  'the general chat': async (page) => {
+    await page.getByRole('button', { name: 'Chat', exact: true }).click()
+    const thread = page.getByRole('complementary', { name: 'General chat' })
+    return { thread, box: thread.getByRole('textbox', { name: 'Message to the general chat' }) }
+  },
+}
+
+for (const [place, open] of Object.entries(THREADS)) {
+  test(`a finished reply stays in ${place} when the refresh after it fails, until Try again brings the saved one`, async ({ page }) => {
+    const message = 'Is a scan ever lost?'
+    const saved = { id: 't1', kind: place === 'the general chat' ? 'general' : 'question', message, text: 'Only before it is stored.', status: 'done', error: null }
+    const [first, ...others] = view.exam.questions
+    const after = { ...view, exam: saved.kind === 'general'
+      ? { ...view.exam, general: [saved] }
+      : { ...view.exam, questions: [{ ...first, assisted: true, thread: [saved] }, ...others] } }
+    let respond = served
+    await page.route(API, (route) => respond(route))
+    await page.route(`${API}/turns`, (route) => {
+      respond = FAILURES['a 500']!
+      return route.fulfill({ status: 202, json: { id: 't1' } })
+    })
+    await page.route(`${API}/turns/t1/stream`, (route) => route.fulfill({
+      contentType: 'text/event-stream', body: `data: {"delta":"${saved.text}"}\n\ndata: {"status":"done"}\n\n`,
+    }))
+    await page.goto(PAGE)
+    const { thread, box } = await open(page)
+    await box.fill(message)
+    await thread.getByRole('button', { name: 'Send' }).click()
+
+    await expect(page.getByText("Couldn't refresh. Your answers are still here.", { exact: true })).toBeVisible()
+    await kept(thread.getByRole('paragraph').filter({ hasText: message })).toHaveCount(1)
+    await kept(thread.getByText(saved.text)).toHaveCount(1)
+    await box.fill('And after that?')
+    await expect(thread.getByRole('button', { name: 'Send' })).toBeEnabled()   // the kept reply does not keep the thread busy
+
+    respond = (route) => route.fulfill({ json: after })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText(/Couldn't refresh/)).toBeHidden()
+    await expect(thread.getByRole('paragraph').filter({ hasText: message })).toHaveCount(1)
+    await expect(thread.getByText(saved.text)).toHaveCount(1)
+    await expect(box).toHaveValue('And after that?')
+  })
+}

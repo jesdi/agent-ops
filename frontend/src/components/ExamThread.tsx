@@ -17,6 +17,8 @@ export type GeneralThread = { target: ChatTarget; thread: ExamTurn[]; chat: bool
 
 type Live = { id: string; kind: ExamTurn['kind']; message: string; text: string; error: string | null }
 
+type Kept = Live & { head_sha: string }
+
 /** A turn as its thread asks for it: a tip or a question message on a question, or a general message; the thread's
  *  attempt is added when it is sent. */
 type Ask<B = TurnBody> = B extends unknown ? Omit<B, 'attempt' | 'head_sha'> : never
@@ -33,6 +35,18 @@ function useQuoteFor(attempt: number, question: string | null) {
   return quote && quote.attempt === attempt && quote.question === question ? quote : null
 }
 
+/** The replies that finished here and are not saved in `thread` yet: the refresh after them failed, or brought an older
+ *  view. The console saves a reply before its stream says `done`, so one goes in the same render that brings its saved
+ *  turn, finished. A new head's exam takes none of them.
+ *  ponytail: an exam restarted on the same attempt and head keeps them; compare its questions too if that ever shows. */
+function useKept(thread: ExamTurn[], head_sha: string) {
+  const [kept, setKept] = useState<Kept[]>([])
+  const saved = new Set(thread.filter((t) => t.status !== 'running').map((t) => t.id))
+  const unsaved = kept.filter((k) => k.head_sha === head_sha && !saved.has(k.id))
+  if (unsaved.length !== kept.length) setKept(unsaved)
+  return [unsaved, setKept] as const
+}
+
 /** One thread's turns: it starts them, and it alone watches the reply of the one running, whether this page started it or
  *  a reload found it running. A turn runs on the console, so the stored thread, read again once the turn ends, is what stays. */
 function useChat(target: ChatTarget, thread: ExamTurn[]) {
@@ -40,20 +54,28 @@ function useChat(target: ChatTarget, thread: ExamTurn[]) {
   const [live, setLive] = useState<Live | null>(null)
   const [refusal, setRefusal] = useState<string | null>(null)
   const watched = useRef<string | null>(null)
-  const { owner, name, pr } = target
+  const { owner, name, pr, head_sha } = target
+  const [kept, setKept] = useKept(thread, head_sha)
 
   const watch = useCallback(async (seed: Live) => {
     watched.current = seed.id
     setLive(seed)
     const mine = (change: (l: Live) => Live | null) => setLive((l) => (l?.id === seed.id ? change(l) : l))
-    const end = await api.followTurn(owner, name, pr, seed.id, (delta) => mine((l) => ({ ...l, text: l.text + delta })))
+    let text = ''
+    const end = await api.followTurn(owner, name, pr, seed.id, (delta) => {
+      text += delta
+      mine((l) => ({ ...l, text: l.text + delta }))
+    })
       .catch((e: Error): TurnEnd => ({ status: 'failed', error: e.message }))
     if (end.status === 'failed') mine((l) => ({ ...l, error: end.error }))
     await queryClient.invalidateQueries({ queryKey: queryKeys.exam(owner, name, pr) })
-    if (end.status === 'done') mine(() => null)
-  }, [owner, name, pr, queryClient])
+    if (end.status === 'done') {
+      setKept((k) => [...k, { ...seed, text, head_sha }])   // even a failed refresh gets here
+      mine(() => null)
+    }
+  }, [owner, name, pr, head_sha, queryClient, setKept])
 
-  const running = thread.find((t) => t.status === 'running')
+  const running = thread.find((t) => t.status === 'running' && !kept.some((k) => k.id === t.id))
   useEffect(() => {
     if (running && watched.current !== running.id) void watch({ id: running.id, kind: running.kind, message: running.message, text: '', error: null })
   }, [running, watch])
@@ -70,8 +92,11 @@ function useChat(target: ChatTarget, thread: ExamTurn[]) {
       return false
     }
   }
-  return { live, refusal, busy: isBusy(live, running), run }
+  return { replies: repliesOf(kept, live), refusal, busy: isBusy(live, running), run }
 }
+
+/** The replies a thread shows from this page: the finished ones not saved yet, then the one it watches. */
+const repliesOf = (kept: Live[], live: Live | null) => (live ? [...kept, live] : kept)
 
 /** A turn is running here: one this page watches, or one the stored thread still shows running. */
 const isBusy = (live: Live | null, running: ExamTurn | undefined) => (live !== null && live.error === null) || running !== undefined
@@ -166,7 +191,7 @@ export function ExamThread({ q, draft, target, tipCap, chat, children }: {
       </div>
       {chat && asking && <AskBox label="Message about this question" message={message} onChange={setMessage} busy={thread.busy} onSend={() => void send()} />}
       <Refusal chat={thread} />
-      <Turns thread={q.thread} live={thread.live} retryFor={retryFor} />
+      <Turns thread={q.thread} replies={thread.replies} retryFor={retryFor} />
     </div>
   )
 }
@@ -206,7 +231,7 @@ function GeneralSection({ target, thread, chat, titled, onQuote }: GeneralThread
   return (
     <section className="space-y-2">
       {titled && <h3 className="text-sm text-ink-muted">Attempt {target.attempt}</h3>}
-      <Turns thread={thread} live={general.live} retryFor={retryFor} />
+      <Turns thread={thread} replies={general.replies} retryFor={retryFor} />
       <Refusal chat={general} />
       {chat && <AskBox label={`Message to the general chat${of}`} message={message} onChange={setMessage} busy={general.busy} onSend={() => void send()} />}
     </section>
@@ -225,15 +250,13 @@ function AskBox({ label, message, onChange, busy, onSend }: {
   )
 }
 
-/** The stored thread, then the reply as it streams until the stored turn has it. */
-function Turns({ thread, live, retryFor }: { thread: ExamTurn[]; live: Live | null; retryFor: RetryFor }) {
-  const showLive = live && !thread.some((t) => t.id === live.id)
-  return (
-    <>
-      {thread.map((t) => (
-        <Turn key={t.id} turn={t.id === live?.id && t.status === 'running' ? { ...t, text: live.text, error: live.error } : t} onRetry={retryFor(t)} />
-      ))}
-      {showLive && <Turn turn={live} onRetry={retryFor(live)} />}
-    </>
-  )
+/** The stored thread, then the replies this page has that it doesn't: each finished one not saved yet, then the one that
+ *  streams. While a stored turn still runs, it shows its reply from here. One list, so a reply stays in place once saved. */
+function Turns({ thread, replies, retryFor }: { thread: ExamTurn[]; replies: Live[]; retryFor: RetryFor }) {
+  const stored = thread.map((t) => {
+    const reply = replies.find((r) => r.id === t.id)
+    return reply && t.status === 'running' ? { ...t, text: reply.text, error: reply.error } : t
+  })
+  const unsaved = replies.filter((r) => !thread.some((t) => t.id === r.id))
+  return [...stored, ...unsaved].map((t) => <Turn key={t.id} turn={t} onRetry={retryFor(t)} />)
 }
