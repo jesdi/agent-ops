@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefCallback } from 'react'
 import { flushSync } from 'react-dom'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useParams } from 'react-router'
@@ -10,7 +10,7 @@ import {
   type Answers, type Draft, type ExamIdentity, type StoredDraft,
 } from '../lib/examDraft'
 import { chip } from '../lib/tone'
-import { ACTION, DISABLED, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
+import { ACTION, BusyButton, DISABLED, ExamThread, focusOnce, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
 import { Chevron } from '../components/Chevron'
 import { Diff, ExamText } from '../components/ExamText'
 
@@ -514,8 +514,9 @@ function useUnsent(data: ExamView | undefined, readAt: number): Unsent {
   }
 }
 
-function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pending, bypassing }: {
+function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pending, bypassing, focusable }: {
   data: ExamView; exam: OpenExam; unsent: Unsent; onSubmit: (a: Answers) => void; pending: boolean; bypassing: Bypassing
+  focusable: RefCallback<HTMLElement>
 }) {
   const chat = chatTarget(data, data.attempt)
   const progress = progressOf(data, exam, answers)
@@ -528,9 +529,9 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
             value={answerTo(answers, q.id)} onChange={(v) => onAnswer(q.id, v)} />
         ))}
       </ol>
-      <div className="space-y-4 border-t pt-5">
+      <div ref={focusable} className="space-y-4 border-t pt-5">
         <Missing progress={progress} />
-        <button type="submit" disabled={!ready} className={`min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</button>
+        <BusyButton type="submit" disabled={!ready} className={`min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</BusyButton>
       </div>
     </form>
   )
@@ -591,7 +592,8 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
   }
 }
 
-type ViewProps = { data: ExamView; answer: Answering; unsent: Unsent }
+/** `focusable` is for what can go away while focus is in it. */
+type ViewProps = { data: ExamView; answer: Answering; unsent: Unsent; focusable: RefCallback<HTMLElement> }
 
 /** The last refresh of the exam: whether it failed, so the page can be out of date, and how to try again. */
 type Refresh = { failed: boolean; again: () => void }
@@ -607,14 +609,14 @@ const REVIEWED: ExamState[] = ['generating', 'grading', 'passed', 'open']
 
 /** What each state shows below the messages. It is one tree, so the attempts and their threads stay mounted when only the
  *  state changes. */
-function StateView({ data, answer, unsent }: ViewProps) {
+function StateView({ data, answer, unsent, focusable }: ViewProps) {
   const exam = data.state === 'open' && data.exam
   return (
     <>
       {REVIEWED.includes(data.state) && <Attempts data={data} />}
       {exam && (
         <AttemptForm key={identityKey(examIdentity(data, exam))} data={data} exam={exam} unsent={unsent}
-          pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} />
+          pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} focusable={focusable} />
       )}
     </>
   )
@@ -714,15 +716,15 @@ function Said({ data, unsent, refresh }: NoticeProps) {
   )
 }
 
-/** The notices' buttons, each beside its notice. `button` is for each one. */
-function NoticeButtons({ data, unsent, refresh, button }: NoticeProps & { button: Ref<HTMLButtonElement> }) {
+/** The notices' buttons, each beside its notice. `focusable` is for each one. */
+function NoticeButtons({ data, unsent, refresh, focusable }: NoticeProps & { focusable: RefCallback<HTMLElement> }) {
   return (
     <>
       {refresh.failed && (
-        <button ref={button} type="button" aria-describedby={REFRESH} onClick={refresh.again} className={`col-start-2 row-start-2 mt-4 whitespace-nowrap ${ACTION}`}>Try again</button>
+        <button ref={focusable} type="button" aria-describedby={REFRESH} onClick={refresh.again} className={`col-start-2 row-start-2 mt-4 whitespace-nowrap ${ACTION}`}>Try again</button>
       )}
       {answersNotice(data, unsent) === 'restored' && (
-        <button ref={button} type="button" aria-describedby={RESTORED} onClick={unsent.clear} className={`col-start-2 row-start-3 mt-4 whitespace-nowrap ${ACTION}`}>Clear</button>
+        <button ref={focusable} type="button" aria-describedby={RESTORED} onClick={unsent.clear} className={`col-start-2 row-start-3 mt-4 whitespace-nowrap ${ACTION}`}>Clear</button>
       )}
     </>
   )
@@ -738,34 +740,25 @@ function Errors({ data: { state, detail }, answer, refresh }: { data: ExamView; 
   )
 }
 
-/** Focuses something that can't have focus once it leaves, so a click on it still takes none. It is still the active element
- *  in a blur that is only the window's. */
-function focusOnce(el: HTMLElement) {
-  el.tabIndex = -1
-  el.onblur = () => { if (el !== document.activeElement) el.removeAttribute('tabindex') }
-  el.focus()
-}
-
-/** When a notice's button goes away while it has the focus, moves the focus to the page's heading, or to its messages
- *  when the exam is gone too. */
+/** When something that is `focusable`, a notice's button or Submit with what holds it, goes away while focus is in it, moves
+ *  the focus to the page's heading, or to its messages when the exam is gone too. */
 function useKeptFocus() {
   const top = useRef<HTMLDivElement>(null)
   const lost = useRef(false)
-  // this cleanup runs just before the button is removed, so it can still have the focus; the effect runs once it is gone
-  const button = useCallback((el: HTMLButtonElement) => () => { lost.current ||= el === document.activeElement }, [])
+  // this cleanup runs just before it is removed, so it can still have the focus; the effect runs once it is gone
+  const focusable = useCallback((el: HTMLElement | null) => () => { lost.current ||= el!.contains(document.activeElement) }, [])
   useLayoutEffect(() => {
     if (lost.current) focusOnce(top.current!.querySelector('h1') ?? top.current!)
     lost.current = false
   })
-  return { top, button }
+  return { top, focusable }
 }
 
 /** The top of the page: its title, then its messages. One status region holds the text of them all, but for errors, which are
  *  alerts. It stays mounted whatever the page shows, as only what is added to a region that was already there is sure to
  *  be announced, and it reads only that: a status is otherwise read whole. Its grid is shared with the notices' buttons.
  *  Beside the outline it is as wide as the questions: 16rem is the outline and its gap. */
-function Top({ data, unloaded, answer, unsent, refresh }: PageProps) {
-  const { top, button } = useKeptFocus()
+function Top({ data, unloaded, answer, unsent, refresh, top, focusable }: PageProps & ReturnType<typeof useKeptFocus>) {
   return (
     <div ref={top} className="rounded wrap-anywhere @min-[60rem]:col-span-2">
       {data && <Title data={data} />}
@@ -773,7 +766,7 @@ function Top({ data, unloaded, answer, unsent, refresh }: PageProps) {
         <div role="status" aria-atomic="false" className="col-span-2 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid items-center">
           {data ? <Said data={data} unsent={unsent} refresh={refresh} /> : <UnloadedStatus {...unloaded} />}
         </div>
-        {data && <NoticeButtons data={data} unsent={unsent} refresh={refresh} button={button} />}
+        {data && <NoticeButtons data={data} unsent={unsent} refresh={refresh} focusable={focusable} />}
       </div>
       {data ? <Errors data={data} answer={answer} refresh={refresh} /> : <UnloadedError {...unloaded} />}
     </div>
@@ -853,6 +846,7 @@ function ExamBody(props: PageProps) {
   const chats = generalChats(data)
   const quote = useSelectionQuote(chats.findLast((c) => c.chat)?.target.attempt)
   const { open, button, panel, close, toggle, show } = useDrawer(data !== undefined)
+  const keptFocus = useKeptFocus()
   const chatOpen = open && chats.length > 0
   return (
     <QuoteContext.Provider value={quote}>
@@ -861,12 +855,12 @@ function ExamBody(props: PageProps) {
         {/* the layout follows its width, so it has no padding of its own; it fills the screen, so the bar is at the bottom */}
         <main data-chat-open={chatOpen} className="exam-page group/page @container flex grow flex-col">
           <div className="mx-auto flex w-full max-w-[46rem] grow flex-col gap-4 px-4 pt-6 @3xl:px-6 @3xl:pt-8 @min-[60rem]:grid @min-[60rem]:max-w-5xl @min-[60rem]:grid-cols-[minmax(0,44rem)_13.5rem] @min-[60rem]:content-start @min-[60rem]:items-start @min-[60rem]:gap-x-10 @min-[60rem]:pb-20">
-            <Top {...props} />
+            <Top {...props} {...keptFocus} />
             {data && (
               <>
                 {/* below `md`, its end can scroll clear of an open sheet */}
                 <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-[70vh]">
-                  <StateView data={data} answer={answer} unsent={unsent} />
+                  <StateView data={data} answer={answer} unsent={unsent} focusable={keptFocus.focusable} />
                 </div>
                 <Dock data={data} answers={unsent.answers}>
                   {chats.length > 0 && <Chat ref={button} open={chatOpen} onClick={toggle} />}

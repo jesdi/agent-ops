@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type ExamQuestion, type ExamTurn, type TurnBody, type TurnEnd } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
@@ -165,6 +165,27 @@ export const DISABLED = 'disabled:cursor-not-allowed disabled:border-dashed disa
 /** The exam page's buttons, tall enough to tap. */
 export const ACTION = `min-h-11 rounded border border-ink-muted px-3 text-sm ${DISABLED}`
 
+/** Focuses something that can't have focus once it leaves, so a click on it still takes none. It is still the active element
+ *  in a blur that is only the window's. */
+export function focusOnce(el: HTMLElement) {
+  el.tabIndex = -1
+  el.onblur = () => { if (el !== document.activeElement) el.removeAttribute('tabindex') }
+  el.focus()
+}
+
+/** A button that its own press disables. A disabled button loses the focus, and with it Escape in the chat, so what holds
+ *  the button gets it: that opens no on-screen keyboard. Chromium blurs the button before the effect, so `focused` ignores
+ *  that blur. */
+export function BusyButton(props: ComponentProps<'button'>) {
+  const focused = useRef(false)
+  const button = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (props.disabled && focused.current) focusOnce(button.current!.parentElement!)
+    focused.current &&= !props.disabled
+  }, [props.disabled])
+  return <button ref={button} onFocus={() => { focused.current = true }} onBlur={(e) => { focused.current = e.currentTarget.disabled }} {...props} />
+}
+
 type Chat = ReturnType<typeof useChat>
 
 /** "Tip n / cap" while the attempt takes tips (`tips_left` not null), disabled once none is left or a turn runs. */
@@ -173,9 +194,9 @@ function TipButton({ q, tipCap, chat, draft, describedBy }: {
 }) {
   if (q.tips_left === null) return null
   return (
-    <button type="button" aria-describedby={describedBy} disabled={chat.busy || q.tips_left === 0} onClick={() => void chat.run({ kind: 'tip', question: q.id, message: draft })} className={ACTION}>
+    <BusyButton type="button" aria-describedby={describedBy} disabled={chat.busy || q.tips_left === 0} onClick={() => void chat.run({ kind: 'tip', question: q.id, message: draft })} className={ACTION}>
       Tip {q.tips} / {tipCap}
-    </button>
+    </BusyButton>
   )
 }
 
@@ -196,7 +217,7 @@ export function ExamThread({ q, draft, target, tipCap, chat, describedBy, childr
 
   return (
     <div className="space-y-2 has-[>:only-child:empty]:hidden">
-      <div className="flex flex-wrap gap-2 empty:hidden">
+      <div className="flex flex-wrap gap-2 rounded empty:hidden">
         <TipButton q={q} tipCap={tipCap} chat={thread} draft={draft} describedBy={describedBy} />
         {chat && <button type="button" aria-describedby={describedBy} aria-expanded={asking} onClick={() => setAsking((a) => !a)} className={ACTION}>Ask</button>}
         {children}
@@ -258,10 +279,10 @@ function AskBox({ label, describedBy, message, onChange, busy, onSend }: {
   label: string; describedBy?: string; message: string; onChange: (m: string) => void; busy: boolean; onSend: () => void
 }) {
   return (
-    <div className="flex gap-2">
+    <div className="flex gap-2 rounded">
       <textarea aria-label={label} aria-describedby={describedBy} rows={2} value={message}
         onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 rounded border border-ink-muted bg-transparent p-2" />
-      <button type="button" aria-describedby={describedBy} disabled={busy || !message.trim()} onClick={onSend} className={`self-start ${ACTION}`}>Send</button>
+      <BusyButton type="button" aria-describedby={describedBy} disabled={busy || !message.trim()} onClick={onSend} className={`self-start ${ACTION}`}>Send</BusyButton>
     </div>
   )
 }

@@ -392,6 +392,63 @@ test('Escape closes chat after a press on its text, and the page gets its width 
   expect((await box(page.getByRole('main'))).width).toBe(1280)
 })
 
+for (const width of [1280, 390]) {
+  test(`a button that its press disables leaves focus beside it, also in chat, where Escape still works, at ${width}px`, async ({ page }) => {
+    await page.route(`${API}/turns`, (route) => route.fulfill({ status: 202, json: { id: 't9' } }))
+    await page.route(`${API}/turns/t9/stream`, () => {})   // the reply runs for the whole test
+    const card = page.getByRole('listitem').filter({ has: heading(page, 1) })
+    const send = (of: Locator) => of.getByRole('button', { name: 'Send', exact: true })
+    for (const press of ['Enter', 'click']) {
+      await openPage(page, open(8), width, 800)
+      await chat(page).click()
+      await message(page).fill('Why?')
+      await (press === 'click' ? send(drawer(page)).click() : send(drawer(page)).press(press))
+      await expect(send(drawer(page))).toBeDisabled()
+      await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')   // a browser takes focus from a disabled button once it draws it
+      if (press === 'Enter') expect(await focused(page)).toMatchObject({ shown: true, clear: true, ring: true })
+      await page.keyboard.press('Escape')
+      await expect(drawer(page)).toBeHidden()
+      await expect(chat(page)).toBeFocused()
+    }
+    for (const [button, next] of [['Tip 0 / 3', 'Ask'], ['Send', 'Bypass']] as const) {
+      await openPage(page, open(8), width, 800)
+      await card.getByRole('button', { name: 'Ask', exact: true }).press('Enter')
+      await card.getByRole('textbox').fill('Why?')
+      const pressed = card.getByRole('button', { name: button, exact: true })
+      await pressed.press('Enter')
+      await expect(pressed).toBeDisabled()
+      await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+      expect(await focused(page), button).toMatchObject({ shown: true, clear: true, ring: true })
+      await page.keyboard.press(button === 'Send' ? 'Shift+Tab' : 'Tab')
+      await expect(card.getByRole('button', { name: next, exact: true })).toBeFocused()
+    }
+  })
+
+  test(`Submit leaves focus beside it while it sends and after it fails, and on the page heading once accepted, at ${width}px`, async ({ page }) => {
+    await openPage(page, open(1), width, 800)
+    await page.getByRole('radio').first().check()
+    const submit = page.getByRole('button', { name: /^Submit/ })
+    const area = submit.locator('..')
+    for (const [status, json] of [[500, { detail: 'grader unavailable' }], [202, open(1, { state: 'grading', exam: null })]] as const) {
+      let respond = () => {}
+      await page.route(`${API}/answers`, async (route) => {
+        await new Promise<void>((done) => { respond = done })
+        await route.fulfill({ status, json })
+      })
+      await submit.press('Enter')
+      await expect(submit).toHaveText('Submitting…')
+      await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+      await expect(area).toBeFocused()
+      expect(await focused(page)).toMatchObject({ shown: true, clear: true, ring: true })
+      respond()
+      await expect(page.getByText(status === 500 ? 'grader unavailable' : 'Grading your answers…')).toBeVisible()
+      if (status === 500) await page.keyboard.press('Tab')
+      await expect(status === 500 ? submit : page.getByRole('heading', { level: 1 })).toBeFocused()
+      await expect(page.locator(':focus')).toBeInViewport({ ratio: 1 })
+    }
+  })
+}
+
 test('the bar leaves room for the home indicator', async ({ page, context }) => {
   await openPage(page, open(8), 390, 844)
   const before = await box(bar(page))
