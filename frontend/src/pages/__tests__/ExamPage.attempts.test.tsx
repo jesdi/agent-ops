@@ -99,6 +99,16 @@ describe('earlier attempts', () => {
     }
   })
 
+  it.each([
+    ["the question's row while the attempt stays open", view('passed', 1, [graded(1, { passed: true })]), () => heading(2).closest('summary')],
+    ["the attempt's row when it closes too", followUp(graded(1)), () => row()],
+  ])('takes focus from a question that gets full marks to %s', async (_, shown, target) => {
+    const { refresh } = await openPage(view('grading', 1, [ungraded(1)]))
+    act(() => cardOf('Why 1.2?').getByRole('button', { name: 'Ask' }).focus())
+    await refresh(shown)
+    expect(target()).toHaveFocus()
+  })
+
   it.each(stages())('starts closed on a first read while its follow-up is %s', async (_, shown) => {
     await openPage(shown)
     expect(isOpen()).toBe(false)

@@ -277,26 +277,26 @@ function useRemovedFocus(move: (removed: HTMLElement) => void) {
 /** The row that took the place of a question's card, or null if it doesn't open: it has the same heading id. */
 const rowOf = (card: HTMLElement) => document.getElementById(card.querySelector('h3')!.id)?.closest('summary')
 
-/** If focus is in a `review` when it closes, moves the focus to its `row`. */
+/** If focus is in a `review` when it closes, moves the focus to its `row`. If it is in a question's card (each is
+ *  `focusable`) when grading replaces that with a row, moves it to that one, or to `row` if the review has closed over it. */
 function useRowFocus(closed: boolean) {
   const row = useRef<HTMLButtonElement>(null)
   const review = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (closed && review.current!.contains(document.activeElement)) row.current!.focus()
   }, [closed])
-  return { row, review }
+  const focusable = useRemovedFocus((card) => (closed ? row.current : rowOf(card))?.focus())
+  return { row, review, focusable }
 }
 
-/** A submitted attempt: in full if it is the exam's current one, or else in a row. If focus is in a question's card when
- *  grading replaces it with a row, focus moves to that row, or to the attempt's if that has closed over it. A closed row is `hidden`, not a closed
+/** A submitted attempt: in full if it is the exam's current one, or else in a row. A closed row is `hidden`, not a closed
  *  `<details>`: a search can find text in one of those, and a link to a question in it opens it. Its threads stay mounted,
  *  also when the attempt becomes a row, so a running reply is still followed. */
 function Attempt({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
   const [open, toggle] = useRow(data)
   const earlier = kept.attempt !== data.attempt
   const closed = earlier && !open
-  const { row, review } = useRowFocus(closed)
-  const focusable = useRemovedFocus((card) => (closed ? row.current : rowOf(card))?.focus())
+  const { row, review, focusable } = useRowFocus(closed)
   return (
     <div className={earlier ? 'rounded-lg border border-ink-muted' : 'not-first:pt-5'}>
       {earlier && <AttemptRow ref={row} attempt={kept.attempt} result={kept.result} open={open} onToggle={toggle} />}
@@ -479,11 +479,12 @@ type Held = Draft & { notice: AnswersNotice }
 
 /** What the page holds after it reads `data`: what it had, unless that was submitted or a different exam is open. */
 function heldAfter(held: Held | null, data: ExamView): Held | null {
-  const standing = held && standingOf(held.exam, data)
-  if (standing === 'same' || standing === 'waiting') return held
-  if (!data.exam) return null
-  const replaced = standing === 'different' && hasAnswers(held!.answers)
-  return { exam: examIdentity(data, data.exam), answers: {}, notice: replaced ? 'replaced' : null }
+  const empty = data.exam && { exam: examIdentity(data, data.exam), answers: {}, notice: null }
+  if (!held) return empty
+  const standing = standingOf(held.exam, data)
+  if (standing === 'submitted') return empty
+  if (standing !== 'different') return held
+  return { ...empty!, notice: hasAnswers(held.answers) ? 'replaced' : null }
 }
 
 /** What the page, with no answers yet, holds for the first exam open in this visit, when a draft is stored. */
@@ -575,17 +576,17 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
 type Answering = { changed: boolean; error: string | null; pending: boolean; submit: (a: Answers) => void; bypassing: Bypassing }
 
 /** Shows the exam as the 202 for `sent` returns it, only while `sent` is the open exam. Once the last read has moved on from
- *  it, the 202 can be the older view, so the exam is read again instead. Returns whether it is shown. A read that started
- *  before the 202 can be older too, so it is dropped, and a new one takes its place: it can be the first one of a newer
- *  visit, which waits for it. */
-async function showAccepted(queryClient: QueryClient, key: QueryKey, sent: ExamIdentity, accepted: ExamView) {
+ *  it, the 202 can be the older view, so the exam is read again instead, and `onTaken` is told. A read that started before
+ *  the 202 can be older too, so it is dropped, and a new one takes its place: it can be the first one of a newer visit,
+ *  which waits for it. */
+async function showAccepted(queryClient: QueryClient, key: QueryKey, sent: ExamIdentity, accepted: ExamView, onTaken: Unsent['onTaken']) {
   const reading = queryClient.getQueryState(key)?.fetchStatus !== 'idle'
   await queryClient.cancelQueries({ queryKey: key })   // a read too far along to be cancelled sets its view before this ends
   const last = queryClient.getQueryData<ExamView>(key)
   const shown = !last || standingOf(sent, last) === 'same'
   if (shown) queryClient.setQueryData<ExamView>(key, accepted)
+  else onTaken(sent)
   if (reading || !shown) void queryClient.invalidateQueries({ queryKey: key })
-  return shown
 }
 
 /** Submits the open attempt: the answer is the exam as it now reads, grading. A 409 means the exam changed, so it is reloaded.
@@ -600,9 +601,9 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
     mutationKey: key,
     mutationFn: ({ exam: { attempt, head_sha }, answers }: Draft) => api.answerExam(owner, name, pr, { attempt, head_sha, answers }),
     onMutate: () => setChanged(false),
-    onSuccess: async (r, { exam }) => {
-      deleteDraft(exam)   // the exam that was sent: another one can be open by now
-      if (!await showAccepted(queryClient, key, exam, r)) onTaken(exam)
+    onSuccess: (r, sent) => {
+      deleteDraft(sent.exam)   // the exam that was sent: another one can be open by now
+      return showAccepted(queryClient, key, sent.exam, r, onTaken)
     },
     onError: (e) => {
       if (isStatus(e, 409)) {
