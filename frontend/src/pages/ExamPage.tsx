@@ -549,6 +549,7 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
   data: ExamView; exam: OpenExam; unsent: Unsent; onSubmit: (a: Answers) => void; pending: boolean; bypassing: Bypassing
   focusable: RefCallback<HTMLElement>
 }) {
+  const end = useRef<HTMLDivElement>(null)
   const chat = chatTarget(data, data.attempt)
   const progress = progressOf(data, exam, answers)
   const ready = progress.every(isReady) && !pending
@@ -560,9 +561,11 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
             value={answerTo(answers, q.id)} onChange={(v) => onAnswer(q.id, v)} />
         ))}
       </ol>
-      <div ref={focusable} className="space-y-4 border-t pt-5">
-        <Missing progress={progress} />
-        <BusyButton type="submit" disabled={!ready} className={`min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</BusyButton>
+      <div ref={focusable}>
+        <div ref={end} className="space-y-4 border-t pt-5">
+          <Missing progress={progress} />
+          <BusyButton holder={end} type="submit" disabled={!ready} className={`min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</BusyButton>
+        </div>
       </div>
     </form>
   )

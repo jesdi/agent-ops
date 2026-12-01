@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type ExamQuestion, type ExamTurn, type TurnBody, type TurnEnd } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
@@ -173,28 +173,29 @@ export function focusOnce(el: HTMLElement) {
   el.focus()
 }
 
-/** A button that its own press disables. A disabled button loses the focus, and with it Escape in the chat, so what holds
- *  the button gets it: that opens no on-screen keyboard. Chromium blurs the button before the effect, so `focused` ignores
- *  that blur. */
-export function BusyButton(props: ComponentProps<'button'>) {
+/** A button that its own press disables. A disabled button loses the focus, and with it Escape in the chat, so `holder`, what
+ *  holds the button, gets it: that opens no on-screen keyboard. Chromium blurs the button before the effect, so `focused`
+ *  ignores that blur. */
+export function BusyButton({ holder, disabled, ...props }: Omit<ComponentProps<'button'>, 'ref' | 'onFocus' | 'onBlur'> & {
+  holder: RefObject<HTMLElement | null>
+}) {
   const focused = useRef(false)
-  const button = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    if (props.disabled && focused.current) focusOnce(button.current!.parentElement!)
-    focused.current &&= !props.disabled
-  }, [props.disabled])
-  return <button ref={button} onFocus={() => { focused.current = true }} onBlur={(e) => { focused.current = e.currentTarget.disabled }} {...props} />
+    if (disabled && focused.current) focusOnce(holder.current!)
+    focused.current &&= !disabled
+  }, [disabled, holder])
+  return <button {...props} disabled={disabled} onFocus={() => { focused.current = true }} onBlur={(e) => { focused.current = e.currentTarget.disabled }} />
 }
 
 type Chat = ReturnType<typeof useChat>
 
 /** "Tip n / cap" while the attempt takes tips (`tips_left` not null), disabled once none is left or a turn runs. */
-function TipButton({ q, tipCap, chat, draft, describedBy }: {
-  q: ExamQuestion; tipCap: number; chat: Chat; draft: string; describedBy: string
+function TipButton({ holder, q, tipCap, chat, draft, describedBy }: {
+  holder: RefObject<HTMLElement | null>; q: ExamQuestion; tipCap: number; chat: Chat; draft: string; describedBy: string
 }) {
   if (q.tips_left === null) return null
   return (
-    <BusyButton type="button" aria-describedby={describedBy} disabled={chat.busy || q.tips_left === 0} onClick={() => void chat.run({ kind: 'tip', question: q.id, message: draft })} className={ACTION}>
+    <BusyButton holder={holder} type="button" aria-describedby={describedBy} disabled={chat.busy || q.tips_left === 0} onClick={() => void chat.run({ kind: 'tip', question: q.id, message: draft })} className={ACTION}>
       Tip {q.tips} / {tipCap}
     </BusyButton>
   )
@@ -207,6 +208,7 @@ export function ExamThread({ q, draft, target, tipCap, chat, describedBy, childr
   q: ExamQuestion; draft: string; target: ChatTarget; tipCap: number; chat: boolean; describedBy: string; children?: ReactNode
 }) {
   const thread = useChat(target, q.thread)
+  const actions = useRef<HTMLDivElement>(null)
   const [asking, setAsking] = useState(false)
   const [message, setMessage] = useDraft(useQuoteFor(target.attempt, q.id), () => setAsking(true))
   const send = async () => { if (await thread.run({ kind: 'question', question: q.id, message })) setMessage('') }
@@ -217,8 +219,8 @@ export function ExamThread({ q, draft, target, tipCap, chat, describedBy, childr
 
   return (
     <div className="space-y-2 has-[>:only-child:empty]:hidden">
-      <div className="flex flex-wrap gap-2 rounded empty:hidden">
-        <TipButton q={q} tipCap={tipCap} chat={thread} draft={draft} describedBy={describedBy} />
+      <div ref={actions} className="flex flex-wrap gap-2 rounded empty:hidden">
+        <TipButton holder={actions} q={q} tipCap={tipCap} chat={thread} draft={draft} describedBy={describedBy} />
         {chat && <button type="button" aria-describedby={describedBy} aria-expanded={asking} onClick={() => setAsking((a) => !a)} className={ACTION}>Ask</button>}
         {children}
       </div>
@@ -278,11 +280,12 @@ function GeneralSection({ target, thread, chat, titled, onQuote }: GeneralThread
 function AskBox({ label, describedBy, message, onChange, busy, onSend }: {
   label: string; describedBy?: string; message: string; onChange: (m: string) => void; busy: boolean; onSend: () => void
 }) {
+  const box = useRef<HTMLDivElement>(null)
   return (
-    <div className="flex gap-2 rounded">
+    <div ref={box} className="flex gap-2 rounded">
       <textarea aria-label={label} aria-describedby={describedBy} rows={2} value={message}
         onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 rounded border border-ink-muted bg-transparent p-2" />
-      <BusyButton type="button" aria-describedby={describedBy} disabled={busy || !message.trim()} onClick={onSend} className={`self-start ${ACTION}`}>Send</BusyButton>
+      <BusyButton holder={box} type="button" aria-describedby={describedBy} disabled={busy || !message.trim()} onClick={onSend} className={`self-start ${ACTION}`}>Send</BusyButton>
     </div>
   )
 }
