@@ -261,6 +261,22 @@ function AttemptRow({ ref, attempt, result, open, onToggle }: {
   )
 }
 
+/** When something given to `focusable` is removed while focus is in it, calls `move` with it, once the page shows the change.
+ *  This is for a parent that stays mounted: what is removed can't wait for what takes its place. */
+function useRemovedFocus(move: (removed: HTMLElement) => void) {
+  const removed = useRef<HTMLElement>(null)
+  // this cleanup runs just before it is removed, so it can still have the focus; the effect runs once it is gone
+  const focusable = useCallback((el: HTMLElement | null) => () => { if (el!.contains(document.activeElement)) removed.current = el }, [])
+  useLayoutEffect(() => {
+    if (removed.current) move(removed.current)
+    removed.current = null
+  })
+  return focusable
+}
+
+/** The row that took the place of a question's card, or null if it doesn't open: it has the same heading id. */
+const rowOf = (card: HTMLElement) => document.getElementById(card.querySelector('h3')!.id)?.closest('summary')
+
 /** If focus is in a `review` when it closes, moves the focus to its `row`. */
 function useRowFocus(closed: boolean) {
   const row = useRef<HTMLButtonElement>(null)
@@ -271,7 +287,8 @@ function useRowFocus(closed: boolean) {
   return { row, review }
 }
 
-/** A submitted attempt: in full if it is the exam's current one, or else in a row. A closed row is `hidden`, not a closed
+/** A submitted attempt: in full if it is the exam's current one, or else in a row. If focus is in a question's card when
+ *  grading replaces it with a row, focus moves to that row, or to the attempt's if that has closed over it. A closed row is `hidden`, not a closed
  *  `<details>`: a search can find text in one of those, and a link to a question in it opens it. Its threads stay mounted,
  *  also when the attempt becomes a row, so a running reply is still followed. */
 function Attempt({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
@@ -279,18 +296,20 @@ function Attempt({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
   const earlier = kept.attempt !== data.attempt
   const closed = earlier && !open
   const { row, review } = useRowFocus(closed)
+  const focusable = useRemovedFocus((card) => (closed ? row.current : rowOf(card))?.focus())
   return (
     <div className={earlier ? 'rounded-lg border border-ink-muted' : 'not-first:pt-5'}>
       {earlier && <AttemptRow ref={row} attempt={kept.attempt} result={kept.result} open={open} onToggle={toggle} />}
       <div ref={review} hidden={closed} className={earlier ? 'border-t p-4 @3xl:p-6' : ''}>
-        <AttemptReview data={data} kept={kept} />
+        <AttemptReview data={data} kept={kept} focusable={focusable} />
       </div>
     </div>
   )
 }
 
-/** What a submitted attempt holds: its summary once graded, its questions as cards, then those with full marks as rows. */
-function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
+/** What a submitted attempt holds: its summary once graded, its questions as cards, then those with full marks as rows.
+ *  `focusable` is for each card. */
+function AttemptReview({ data, kept, focusable }: { data: ExamView; kept: ExamAttempt; focusable: RefCallback<HTMLElement> }) {
   const result = resultOf(data, kept)
   const results = new Map(result?.questions.map((r) => [r.id, r]))
   const chat = chatTarget(data, kept.attempt)
@@ -300,7 +319,7 @@ function AttemptReview({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
     <section className="space-y-5">
       {result ? <Summary attempt={kept.attempt} result={result} questions={questions} /> : <h2 className="font-medium">Attempt {kept.attempt}</h2>}
       <ol className="space-y-5 empty:hidden">
-        {questions.filter((k) => !hasFullMarks(k)).map((k) => <KeptQuestion key={k.q.id} {...k} />)}
+        {questions.filter((k) => !hasFullMarks(k)).map((k) => <KeptQuestion key={k.q.id} {...k} focusable={focusable} />)}
       </ol>
       <FullMarks questions={questions.filter(hasFullMarks)} />
     </section>
@@ -311,19 +330,11 @@ function KeptThread({ q, n, chat, tipCap, chats }: Kept) {
   return <ExamThread q={q} draft="" target={chat} tipCap={tipCap} chat={chats} describedBy={headingId(chat.attempt, n)} />
 }
 
-/** A submitted question as a card: its help (the flags sealed at submit once graded), its points, why, and its thread.
- *  If focus is in it when grading replaces it with a row, focus moves to the row, which is there once this render ends. */
-function KeptQuestion(kept: Kept) {
+/** A submitted question as a card: its help (the flags sealed at submit once graded), its points, why, and its thread. */
+function KeptQuestion({ focusable, ...kept }: Kept & { focusable: RefCallback<HTMLElement> }) {
   const { q, n, r, chat: { attempt } } = kept
-  const card = useRef<HTMLLIElement>(null)
-  useLayoutEffect(() => {
-    const el = card.current!
-    return () => {
-      if (el.contains(document.activeElement)) queueMicrotask(() => document.getElementById(headingId(attempt, n))?.closest('summary')?.focus())
-    }
-  }, [attempt, n])
   return (
-    <QuestionCard ref={card} q={q} n={n} attempt={attempt} help={r ? r.help : openHelp(q)} r={r} kept>
+    <QuestionCard ref={focusable} q={q} n={n} attempt={attempt} help={r ? r.help : openHelp(q)} r={r} kept>
       {r && <Explained r={r} heading={headingId(attempt, n)} />}
       <KeptThread {...kept} />
     </QuestionCard>
@@ -752,14 +763,7 @@ function Errors({ data: { state, detail }, answer, refresh }: { data: ExamView; 
  *  the focus to the page's heading, or to its messages when the exam is gone too. */
 function useKeptFocus() {
   const top = useRef<HTMLDivElement>(null)
-  const lost = useRef(false)
-  // this cleanup runs just before it is removed, so it can still have the focus; the effect runs once it is gone
-  const focusable = useCallback((el: HTMLElement | null) => () => { lost.current ||= el!.contains(document.activeElement) }, [])
-  useLayoutEffect(() => {
-    if (lost.current) focusOnce(top.current!.querySelector('h1') ?? top.current!)
-    lost.current = false
-  })
-  return { top, focusable }
+  return { top, focusable: useRemovedFocus(() => focusOnce(top.current!.querySelector('h1') ?? top.current!)) }
 }
 
 /** The top of the page: its title, then its messages. One status region holds the text of them all, but for errors, which are

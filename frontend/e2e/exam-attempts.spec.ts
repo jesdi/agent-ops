@@ -162,6 +162,17 @@ for (const width of [1280, 390]) {
     await expect(item(page, 2).locator('summary')).toHaveCSS('outline-style', 'solid')
   })
 
+  test(`focus in a question that gets full marks as its attempt closes goes to the attempt's row, at ${width}px`, async ({ page }) => {
+    const { show } = await openPage(page, view('grading', 1, [{ ...graded(1), result: null }]), width)
+    await item(page, 2).getByRole('button', { name: 'Ask', exact: true }).focus()
+    await show(followUp(graded(1)))   // one refresh, from grading to the open follow-up
+    await expect(row(page)).toHaveAttribute('aria-expanded', 'false')
+    await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+    await expect(row(page)).toBeFocused()
+    expect(await isInFront(row(page))).toBe(true)
+    await expect(row(page)).toHaveCSS('outline-style', 'solid')
+  })
+
   test(`focus on each row and in an open one is clear of the bar, at ${width}px`, async ({ page }) => {
     await openPage(page, followUp(...[1, 2, 3].map((n) => graded(n))), width)
     for (const n of [1, 2, 3]) await expectClosed(page, n)
