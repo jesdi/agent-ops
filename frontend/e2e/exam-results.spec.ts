@@ -285,3 +285,12 @@ test('a card with no Ask ends at its last part, and a thread with no Ask is as f
   const [above, thread] = [await box(diff(2)), await box(item(page, 2).getByText('Which scan?').locator('..'))]
   expect(thread.y - above.y - above.height).toBe(16)
 })
+
+test('what the state says is as wide as the questions, at each width of the page', async ({ page }) => {
+  await openPage(page, view([attempt(1, false)], { state: 'generating' }))
+  for (const width of [1280, 1000, 960, 959, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    const [state, card] = [(await page.getByRole('status').locator('div > div').boundingBox())!, (await item(page, 2).boundingBox())!]
+    expect([state.x, state.width], `${width}px`).toEqual([card.x, card.width])
+  }
+})

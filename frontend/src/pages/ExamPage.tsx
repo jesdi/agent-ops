@@ -750,13 +750,14 @@ function useKeptFocus() {
 
 /** The top of the page: its title, then its messages. One status region holds the text of them all, but for errors, which are
  *  alerts. It stays mounted whatever the page shows, as only what is added to a region that was already there is sure to
- *  be announced, and it reads only that: a status is otherwise read whole. Its grid is shared with the notices' buttons. */
+ *  be announced, and it reads only that: a status is otherwise read whole. Its grid is shared with the notices' buttons.
+ *  Beside the outline it is as wide as the questions: 16rem is the outline and its gap. */
 function Top({ data, unloaded, answer, unsent, refresh }: PageProps) {
   const { top, button } = useKeptFocus()
   return (
     <div ref={top} className="rounded wrap-anywhere @min-[60rem]:col-span-2">
       {data && <Title data={data} />}
-      <div className="grid max-w-[44rem] grid-cols-[minmax(0,max-content)_1fr] grid-rows-[repeat(3,auto)] items-center justify-items-start gap-x-3">
+      <div className="grid grid-cols-[minmax(0,max-content)_1fr] @min-[60rem]:max-w-[min(44rem,100%-16rem)] grid-rows-[repeat(3,auto)] items-center justify-items-start gap-x-3">
         <div role="status" aria-atomic="false" className="col-span-2 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid items-center">
           {data ? <Said data={data} unsent={unsent} refresh={refresh} /> : <UnloadedStatus {...unloaded} />}
         </div>
