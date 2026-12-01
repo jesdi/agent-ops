@@ -381,6 +381,7 @@ function Attempts({ data }: { data: ExamView }) {
   return <div className="space-y-3 empty:hidden">{data.attempts.map((a) => <Attempt key={attemptKey(a)} data={data} kept={a} />)}</div>
 }
 
+/** The open exam: only an open state is served with one, so `data.exam` alone says whether there is one. */
 type OpenExam = NonNullable<ExamView['exam']>
 
 type QuestionStatus = 'Answered' | 'Not answered' | 'Bypassed'
@@ -454,7 +455,7 @@ function Outline({ progress }: { progress: Progress[] }) {
  *  or wider they are beside the questions, and stay in view. Below that they are a bar across the page, at the bottom of the
  *  screen unless a text box has focus. An open sheet covers the bar, so Tab passes it, unless focus is still there. */
 function Dock({ data, answers, children }: { data: ExamView; answers: Answers; children: ReactNode }) {
-  const progress = data.state === 'open' && data.exam && progressOf(data, data.exam, answers)
+  const progress = data.exam && progressOf(data, data.exam, answers)
   if (!progress && !children) return null
   return (
     <div className="exam-dock z-10 @max-[60rem]:sticky @max-[60rem]:bottom-0 @max-[60rem]:mx-[calc(50%-50cqw)] @max-[60rem]:mt-auto @max-[60rem]:grid @max-[60rem]:grid-cols-[minmax(0,1fr)_auto] @max-[60rem]:gap-x-2 @max-[60rem]:border-t @max-[60rem]:bg-surface-raised @max-[60rem]:px-[max(1rem,calc(50cqw-21.5rem))] @max-[60rem]:pt-2 @max-[60rem]:pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[60rem]:group-has-[textarea:focus]/page:static @min-[60rem]:sticky @min-[60rem]:top-6 @min-[60rem]:flex @min-[60rem]:max-h-[calc(100dvh-10rem)] @min-[60rem]:flex-col @min-[60rem]:gap-4 @min-[60rem]:p-1 max-md:group-data-[chat-open=true]/page:not-focus-within:invisible">
@@ -650,7 +651,7 @@ const REVIEWED: ExamState[] = ['generating', 'grading', 'passed', 'open']
 /** What each state shows below the messages. It is one tree, so the attempts and their threads stay mounted when only the
  *  state changes. */
 function StateView({ data, answer, unsent, focusable }: ViewProps) {
-  const exam = data.state === 'open' && data.exam
+  const { exam } = data
   return (
     <>
       {REVIEWED.includes(data.state) && <Attempts data={data} />}
@@ -726,8 +727,8 @@ function UnloadedError(unloaded: Unloaded) {
 const REFRESH = 'notice-refresh'
 const RESTORED = 'notice-restored'
 
-/** What became of unsent answers, while the exam is open. */
-const answersNotice = ({ state }: ExamView, { notice }: Unsent) => (state === 'open' ? notice : null)
+/** What became of unsent answers, while an exam is open. */
+const answersNotice = ({ exam }: ExamView, { notice }: Unsent) => (exam ? notice : null)
 
 /** Each exam that takes the place of another has a notice of its own, so it is announced again. */
 function AnswersNoticeText({ data, unsent }: { data: ExamView; unsent: Unsent }) {
@@ -749,7 +750,7 @@ function Said({ data, unsent, refresh }: NoticeProps) {
     <>
       {status && <div key={stageOf(data)} className="col-span-2 row-start-1">{status}</div>}
       {refresh.failed && (
-        <p id={REFRESH} className="row-start-2 pt-4">Couldn't refresh.{data.state === 'open' && ' Your answers are still here.'}</p>
+        <p id={REFRESH} className="row-start-2 pt-4">Couldn't refresh.{data.exam && ' Your answers are still here.'}</p>
       )}
       <AnswersNoticeText data={data} unsent={unsent} />
     </>

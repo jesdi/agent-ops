@@ -76,9 +76,12 @@ describe('exam page', () => {
   }, 12000)
 
   it('says grading is under way while the state is grading', async () => {
-    serve({ ...open, state: 'grading' })
+    serve({ ...open, state: 'grading', exam: null, attempts: [keptAttempt(1, [keptQuestion(q1), keptQuestion(q2)], null)] })
     renderExam()
     expect(await screen.findByText(/grading/i)).toBeInTheDocument()
+    expect(screen.getByText(q1.prompt)).toBeInTheDocument()
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /submit/i })).not.toBeInTheDocument()
   })
 
