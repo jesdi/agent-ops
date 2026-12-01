@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type ExamQuestion, type ExamTurn, type TurnBody, type TurnEnd } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
@@ -149,14 +149,15 @@ function Turn({ turn, onRetry, describedBy }: {
       <ReplyText text={turn.text} />
       {turn.error && (
         <p role="alert" className="text-failed-fg">
-          {turn.error} {onRetry && <button type="button" aria-describedby={describedBy} onClick={onRetry} className="rounded border px-2 py-0.5">Retry</button>}
+          {turn.error} {onRetry && <button type="button" aria-describedby={describedBy} onClick={onRetry} className={ACTION}>Retry</button>}
         </p>
       )}
     </div>
   )
 }
 
-const ACTION = 'rounded border px-2 py-1 text-sm disabled:opacity-50'
+/** The exam page's buttons, tall enough to tap. */
+export const ACTION = 'min-h-11 rounded border px-3 text-sm disabled:opacity-50'
 
 type Chat = ReturnType<typeof useChat>
 
@@ -208,24 +209,25 @@ function Refusal({ chat }: { chat: Chat }) {
   return chat.refusal ? <p role="alert" className="text-failed-fg">{chat.refusal}</p> : null
 }
 
+/** Escape, unless it cancels what an input method is composing. Safari ends the composition before the key event, so only
+ *  the key code (229) still says so. */
+const isEscape = (e: KeyboardEvent) => e.key === 'Escape' && !e.nativeEvent.isComposing && e.keyCode !== 229
+
 /** The general chats, in a drawer on the right, a bottom sheet below `md`: one section per attempt, oldest first, each
- *  taking a message while its attempt chats. It stays mounted while closed, so a running reply is still followed. */
-export function GeneralChat({ chats, open, setOpen }: { chats: GeneralThread[]; open: boolean; setOpen: (open: boolean) => void }) {
+ *  taking a message while its attempt chats. It stays mounted while closed, so a running reply is still followed. A press
+ *  on its text puts focus in it, so Escape works there too. */
+export function GeneralChat({ chats, open, onQuote, onClose, ref }: {
+  chats: GeneralThread[]; open: boolean; onQuote: () => void; onClose: () => void; ref: Ref<HTMLElement>
+}) {
   return (
-    <>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-        className="fixed bottom-4 right-4 z-10 rounded border border-border bg-surface px-3 py-2 shadow">
-        Chat
-      </button>
-      <aside data-chat aria-label="General chat" hidden={!open}
-        className="fixed inset-x-0 bottom-0 z-20 max-h-[70vh] space-y-4 overflow-y-auto border-t border-border bg-surface-raised p-4 shadow md:inset-y-0 md:left-auto md:max-h-none md:w-96 md:border-l md:border-t-0">
-        <div className="flex items-center justify-between">
-          <h2 className="font-medium">General chat</h2>
-          <button type="button" onClick={() => setOpen(false)} className={ACTION}>Close</button>
-        </div>
-        {chats.map((c) => <GeneralSection key={c.target.attempt} {...c} titled={chats.length > 1} onQuote={() => setOpen(true)} />)}
-      </aside>
-    </>
+    <aside ref={ref} data-chat tabIndex={-1} aria-label="General chat" hidden={!open} onKeyDown={(e) => { if (isEscape(e)) onClose() }}
+      className="fixed inset-x-0 bottom-0 z-20 max-h-[70vh] space-y-4 overflow-y-auto border-t border-border bg-surface-raised p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow md:inset-y-0 md:left-auto md:max-h-none md:w-96 md:border-l md:border-t-0">
+      <div className="flex items-center justify-between">
+        <h2 className="font-medium">General chat</h2>
+        <button type="button" onClick={onClose} className={ACTION}>Close</button>
+      </div>
+      {chats.map((c) => <GeneralSection key={c.target.attempt} {...c} titled={chats.length > 1} onQuote={onQuote} />)}
+    </aside>
   )
 }
 

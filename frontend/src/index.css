@@ -198,3 +198,40 @@
     box-shadow: none;
   }
 }
+
+/* The exam page: what gets focus stops clear of its bar, also with the question
+   list open. `--bar` is a margin on each element, not scroll padding on the
+   root: the bar is sticky, so focus on one of its own buttons would scroll the
+   page each time. Those have no margin. The chat sheet hides the bar, and a
+   text box scrolls only to its caret, without its margin, so there it is
+   padding. */
+@layer components {
+  .exam-page * {
+    scroll-margin-bottom: var(--bar, 0px);
+  }
+  @container (width < 60rem) {
+    .exam-page > div {
+      --bar: calc(5rem + env(safe-area-inset-bottom));
+    }
+    .exam-page > div:has(nav [aria-expanded="true"]) {
+      --bar: calc(45dvh + 6rem + env(safe-area-inset-bottom));
+    }
+  }
+  .exam-page .exam-dock {
+    --bar: 0px;
+  }
+  /* The drawer takes its width from the app's nav too. */
+  @media (width >= 48rem) {
+    nav:has(~ * > .exam-page[data-chat-open="true"]) {
+      margin-right: 24rem;
+    }
+  }
+  @media (width < 48rem) {
+    :root:has(.exam-page[data-chat-open="true"]) {
+      scroll-padding-bottom: 70vh;
+    }
+    .exam-page[data-chat-open="true"] * {
+      scroll-margin-bottom: 1rem;
+    }
+  }
+}

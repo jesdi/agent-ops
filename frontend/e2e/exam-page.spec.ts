@@ -405,6 +405,7 @@ const five = [choice('q9'), text('a b'), choice('constructor'), text('#"]%41/'),
 const fiveView = { ...view, detail: 'attempt 1, 5 questions', exam: { ...view.exam, questions: five } }
 const outline = (page: Page) => page.getByRole('navigation', { name: 'Questions' })
 const heading = (page: Page, n: number) => page.getByRole('heading', { name: `Question ${n}`, exact: true })
+const progress = (page: Page) => page.getByRole('button', { name: /^\d of 5 ready$/ })
 const submit = (page: Page) => page.getByRole('button', { name: 'Submit answers' })
 const box = async (of: Locator) => (await of.boundingBox())!
 
@@ -424,15 +425,15 @@ async function answerRest(page: Page) {
   await page.getByRole('textbox', { name: 'step #"]%41/' }).fill('It waits')
 }
 
-/** Whether the outline is beside the questions, and stays on screen at the end of the page; otherwise it is below Submit. */
+/** Whether the outline is beside the questions; otherwise it is in the bar, at the bottom of the screen. */
 async function expectBeside(page: Page, beside: boolean) {
   const card = await box(page.getByRole('listitem').filter({ has: heading(page, 1) }))
   const list = await box(outline(page))
   if (beside) expect(list.x).toBeGreaterThanOrEqual(card.x + card.width)
   else {
     expect(list.x).toBeLessThan(card.x + card.width)
-    const button = await box(page.getByRole('button', { name: /^Submit/ }))
-    expect(list.y).toBeGreaterThanOrEqual(button.y + button.height)
+    const below = page.viewportSize()!.height - (list.y + list.height)
+    expect([below, list.height]).toEqual([8, 44])
   }
   expect(await page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
 }
@@ -467,6 +468,7 @@ for (const width of [1280, 390]) {
     const missing = page.getByText('Still to answer:').locator('..')
     for (const [n, link] of [...links, ...[3, 4].map((n) => [n, missing.getByRole('link', { name: `Question ${n}`, exact: true })] as const)]) {
       for (const press of [() => link.click(), () => link.press('Enter')]) {
+        if (!await link.isVisible()) await progress(page).click()   // the bar's list closes after each link
         await press()
         await expect(heading(page, n)).toBeFocused()
         await expect(heading(page, n)).toBeInViewport({ ratio: 1 })
@@ -481,7 +483,8 @@ for (const width of [1280, 390]) {
 for (const width of [1280, 390]) {
   test(`Tab reaches Submit before the outline, once every question is ready, at ${width}px`, async ({ page }) => {
     await openFive(page, width)
-    const first = outline(page).getByRole('link').first()
+    // in the bar, the links are behind the progress, and follow it
+    const first = width === 390 ? progress(page) : outline(page).getByRole('link').first()
     const missing = page.getByRole('link', { name: 'Question 4', exact: true })
     await missing.focus()
     await page.keyboard.press('Tab')   // Submit is disabled, so Tab passes its place
@@ -497,6 +500,14 @@ for (const width of [1280, 390]) {
     await expect(first).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     await expect(submit(page)).toBeFocused()
+    if (width === 1280) return
+    await first.press('Enter')
+    for (const link of await outline(page).getByRole('link').all()) {
+      await page.keyboard.press('Tab')
+      await expect(link).toBeFocused()
+    }
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('button', { name: 'Chat', exact: true })).toBeFocused()
   })
 }
 

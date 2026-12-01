@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
@@ -10,7 +11,8 @@ import {
 } from '../lib/examDraft'
 import { PRIMARY } from '../lib/controls'
 import { chip } from '../lib/tone'
-import { CODE, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
+import { ACTION, CODE, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
+import { Chevron } from '../components/Chevron'
 
 type Bypassing = { bypassed: string | null; toggle: (question: string) => void }
 
@@ -103,7 +105,7 @@ function Answer({ q, heading, value, draft, onChange }: {
 
 function BypassButton({ bypassed, describedBy, onToggle }: { bypassed: boolean; describedBy: string; onToggle: () => void }) {
   return (
-    <button type="button" aria-describedby={describedBy} onClick={onToggle} className="rounded border px-2 py-1 text-sm">
+    <button type="button" aria-describedby={describedBy} onClick={onToggle} className={ACTION}>
       {bypassed ? 'Undo bypass' : 'Bypass'}
     </button>
   )
@@ -196,7 +198,7 @@ function Missing({ progress }: { progress: Progress[] }) {
     <p className="flex flex-wrap items-center gap-1 text-sm">
       <span>Still to answer:</span>
       {progress.filter((p) => !isReady(p)).map(({ n, href }) => (
-        <a key={n} href={href} aria-label={`Question ${n}`} className="min-w-7 rounded py-1 text-center underline underline-offset-3">{n}</a>
+        <a key={n} href={href} aria-label={`Question ${n}`} className="flex min-h-11 min-w-11 items-center justify-center rounded underline underline-offset-3">{n}</a>
       ))}
     </p>
   )
@@ -208,28 +210,48 @@ const SEGMENT: Record<QuestionStatus, string> = {
   'Not answered': 'border-ink-muted',
 }
 
-/** The open exam's progress and a link to each question: a sticky outline beside the questions when the page (`main`, not
- *  the window) is at least 60rem wide, otherwise below them. */
-function Outline({ data, answers }: { data: ExamView; answers: Answers }) {
-  if (data.state !== 'open' || !data.exam) return null
-  const progress = progressOf(data, data.exam, answers)
+/** The open exam's progress and a link to each question. In the bar, the links are behind the progress, and above it: the
+ *  progress button covers the text that names it, so there is one of each. */
+function Outline({ progress }: { progress: Progress[] }) {
+  const [listed, setListed] = useState(false)
   return (
     <nav aria-label="Questions"
-      className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-6 @min-[60rem]:max-h-[calc(100dvh-6rem)] @min-[60rem]:overflow-y-auto @min-[60rem]:p-1">
-      <p className="text-sm font-semibold">{progress.filter(isReady).length} of {progress.length} ready</p>
-      <div aria-hidden="true" className="flex gap-0.75">
-        {progress.map(({ n, status }) => <span key={n} className={`h-1.5 flex-1 rounded-xs border ${SEGMENT[status]}`} />)}
+      className="min-w-0 @max-[60rem]:col-[1/3] @max-[60rem]:row-[1/3] @max-[60rem]:grid @max-[60rem]:grid-cols-subgrid @max-[60rem]:grid-rows-subgrid @min-[60rem]:-m-1 @min-[60rem]:space-y-4 @min-[60rem]:overflow-y-auto @min-[60rem]:p-1">
+      <div className="relative flex flex-col gap-1 @max-[60rem]:row-start-2 @max-[60rem]:rounded @max-[60rem]:border @max-[60rem]:border-ink-muted @max-[60rem]:px-3 @max-[60rem]:py-1.5 @max-[60rem]:select-none @min-[60rem]:gap-4">
+        <p id="progress" className="text-sm font-semibold">{progress.filter(isReady).length} of {progress.length} ready</p>
+        <div aria-hidden="true" className="flex gap-0.75">
+          {progress.map(({ n, status }) => <span key={n} className={`h-1.5 flex-1 rounded-xs border ${SEGMENT[status]}`} />)}
+        </div>
+        <button type="button" aria-labelledby="progress" aria-expanded={listed} onClick={() => setListed(!listed)}
+          className="absolute -inset-px flex justify-end rounded px-3 py-2.5 @min-[60rem]:hidden">
+          <Chevron expanded={listed} />
+        </button>
       </div>
-      <ol>
+      <ol onClick={() => setListed(false)}
+        className={`@max-[60rem]:col-span-2 @max-[60rem]:row-start-1 @max-[60rem]:mb-2 @max-[60rem]:max-h-[45dvh] @max-[60rem]:overflow-y-auto @max-[60rem]:p-1 ${listed ? '' : '@max-[60rem]:hidden'}`}>
         {progress.map(({ n, href, status }) => (
           <li key={n}>
-            <a href={href} className="flex min-h-9 items-center justify-between gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-surface-raised">
+            <a href={href} className="flex min-h-9 items-center justify-between gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-surface-raised @max-[60rem]:min-h-11 @max-[60rem]:hover:bg-surface">
               <span>Question {n}</span>{' '}<span className="text-ink-muted">{status}</span>
             </a>
           </li>
         ))}
       </ol>
     </nav>
+  )
+}
+
+/** The outline and the Chat button, placed by the width of the page (`main`, not the window), so nothing remounts. At 60rem
+ *  or wider they are beside the questions, and stay in view. Below that they are a bar across the page, at the bottom of the
+ *  screen unless a text box has focus. An open sheet covers the bar, so Tab passes it, unless focus is still there. */
+function Dock({ data, answers, children }: { data: ExamView; answers: Answers; children: ReactNode }) {
+  const progress = data.state === 'open' && data.exam && progressOf(data, data.exam, answers)
+  if (!progress && !children) return null
+  return (
+    <div className="exam-dock z-10 @max-[60rem]:sticky @max-[60rem]:bottom-0 @max-[60rem]:mx-[calc(50%-50cqw)] @max-[60rem]:mt-auto @max-[60rem]:grid @max-[60rem]:grid-cols-[minmax(0,1fr)_auto] @max-[60rem]:gap-x-2 @max-[60rem]:border-t @max-[60rem]:bg-surface-raised @max-[60rem]:px-[max(1rem,calc(50cqw-21.5rem))] @max-[60rem]:pt-2 @max-[60rem]:pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[60rem]:group-has-[textarea:focus]/page:static @min-[60rem]:sticky @min-[60rem]:top-6 @min-[60rem]:flex @min-[60rem]:max-h-[calc(100dvh-10rem)] @min-[60rem]:flex-col @min-[60rem]:gap-4 @min-[60rem]:p-1 max-md:group-data-[chat-open=true]/page:not-focus-within:invisible">
+      {progress && <Outline progress={progress} />}
+      {children}
+    </div>
   )
 }
 
@@ -428,7 +450,7 @@ function RefreshFailed({ open, again }: { open: boolean; again: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status">Couldn't refresh.{open && ' Your answers are still here.'}</p>
-      <button type="button" onClick={again} className="rounded border px-2 py-1 text-sm">Try again</button>
+      <button type="button" onClick={again} className={ACTION}>Try again</button>
     </div>
   )
 }
@@ -437,7 +459,7 @@ function DraftRestored({ clear }: { clear: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status">Draft restored from this browser</p>
-      <button type="button" onClick={clear} className="rounded border px-2 py-1 text-sm">Clear</button>
+      <button type="button" onClick={clear} className={ACTION}>Clear</button>
     </div>
   )
 }
@@ -504,31 +526,60 @@ function useSelectionQuote(attempt: number | undefined) {
   return quote
 }
 
+/** The general chat's drawer. Its button moves focus into it, and closing it moves focus back to that button, each once the
+ *  page shows the change; a quote only opens it, as moving focus could end the selection. */
+function useDrawer() {
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLElement>(null)
+  const close = () => {
+    flushSync(() => setOpen(false))
+    button.current?.focus()
+  }
+  const enter = () => {
+    flushSync(() => setOpen(true))
+    const first = panel.current?.querySelector('textarea') ?? panel.current?.querySelector('button')   // Close comes first
+    first?.focus()
+  }
+  return { open, button, panel, close, toggle: open ? close : enter, show: () => setOpen(true) }
+}
+
 function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
   const View = STATE_VIEWS[data.state]
   const chats = generalChats(data)
   const quote = useSelectionQuote(chats.findLast((c) => c.chat)?.target.attempt)
-  const [chatOpen, setChatOpen] = useState(false)
+  const { open, button, panel, close, toggle, show } = useDrawer()
+  const chatOpen = open && chats.length > 0
   return (
     <QuoteContext.Provider value={quote}>
       {/* on a wide screen an open drawer takes its width from the page, so nothing hides behind it */}
-      <div className={chatOpen ? 'md:pr-96' : undefined}>
-        {/* the layout follows its width, so it has no padding of its own */}
-        <main className="@container">
-          <div className="mx-auto max-w-[46rem] space-y-4 px-4 pt-6 pb-20 @3xl:px-6 @3xl:pt-8 @min-[60rem]:max-w-5xl">
-            <div className="space-y-1">
-              <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
-              <ExamLine {...data} />
+      <div className={`flex grow flex-col ${chatOpen ? 'md:pr-96' : ''}`}>
+        {/* the layout follows its width, so it has no padding of its own; it fills the screen, so the bar is at the bottom */}
+        <main data-chat-open={chatOpen} className="exam-page group/page @container flex grow flex-col">
+          <div className="mx-auto flex w-full max-w-[46rem] grow flex-col gap-4 px-4 pt-6 @3xl:px-6 @3xl:pt-8 @min-[60rem]:grid @min-[60rem]:max-w-5xl @min-[60rem]:grid-cols-[minmax(0,44rem)_13.5rem] @min-[60rem]:content-start @min-[60rem]:items-start @min-[60rem]:gap-x-10 @min-[60rem]:pb-20">
+            <div className="space-y-4 @min-[60rem]:col-span-2">
+              <div className="space-y-1">
+                <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
+                <ExamLine {...data} />
+              </div>
+              <Notices data={data} answer={answer} unsent={unsent} refresh={refresh} />
             </div>
-            <Notices data={data} answer={answer} unsent={unsent} refresh={refresh} />
-            <div className="space-y-6 @min-[60rem]:grid @min-[60rem]:grid-cols-[minmax(0,44rem)_13.5rem] @min-[60rem]:items-start @min-[60rem]:gap-10 @min-[60rem]:space-y-0">
-              <div className="min-w-0 space-y-8">{View && <View data={data} answer={answer} unsent={unsent} />}</div>
-              <Outline data={data} answers={unsent.answers} />
+            {/* below `md`, its end can scroll clear of an open sheet */}
+            <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-[70vh]">
+              {View && <View data={data} answer={answer} unsent={unsent} />}
             </div>
+            <Dock data={data} answers={unsent.answers}>
+              {chats.length > 0 && (
+                <button ref={button} type="button" aria-expanded={chatOpen} onClick={toggle}
+                  className={`${ACTION} shrink-0 border-ink-muted bg-surface-raised font-medium @max-[60rem]:col-start-2 @max-[60rem]:row-start-2`}>
+                  Chat
+                </button>
+              )}
+            </Dock>
           </div>
         </main>
       </div>
-      {chats.length > 0 && <GeneralChat chats={chats} open={chatOpen} setOpen={setChatOpen} />}
+      {chats.length > 0 && <GeneralChat ref={panel} chats={chats} open={chatOpen} onQuote={show} onClose={close} />}
     </QuoteContext.Provider>
   )
 }
