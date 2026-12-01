@@ -232,6 +232,16 @@
    text box scrolls only to its caret, without its margin, so there it is
    padding. */
 @layer components {
+  /* The width of the chat drawer, and the heights of the chat sheet and the
+     bar's question list. The drawer is outside `.exam-page`, and the app's nav
+     and the root make room for it. */
+  :root:has(.exam-page) {
+    --exam-drawer: 24rem;
+    --exam-sheet: 70vh;
+  }
+  .exam-page {
+    --exam-list: 45dvh;
+  }
   .exam-page * {
     scroll-margin-bottom: var(--bar, 0px);
   }
@@ -239,8 +249,8 @@
     .exam-page > div {
       --bar: calc(5rem + env(safe-area-inset-bottom));
     }
-    .exam-page > div:has(nav [aria-expanded="true"]) {
-      --bar: calc(45dvh + 6rem + env(safe-area-inset-bottom));
+    .exam-page > div:has([data-listed="true"]) {
+      --bar: calc(var(--exam-list) + 6rem + env(safe-area-inset-bottom));
     }
   }
   .exam-page .exam-dock {
@@ -249,12 +259,12 @@
   /* The drawer takes its width from the app's nav too. */
   @media (width >= 48rem) {
     nav:has(~ * > .exam-page[data-chat-open="true"]) {
-      margin-right: 24rem;
+      margin-right: var(--exam-drawer);
     }
   }
   @media (width < 48rem) {
     :root:has(.exam-page[data-chat-open="true"]) {
-      scroll-padding-bottom: 70vh;
+      scroll-padding-bottom: var(--exam-sheet);
     }
     .exam-page[data-chat-open="true"] * {
       scroll-margin-bottom: 1rem;

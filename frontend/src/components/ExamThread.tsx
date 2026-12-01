@@ -250,7 +250,7 @@ export function GeneralChat({ chats, open, onQuote, onClose, ref }: {
 }) {
   return (
     <aside ref={ref} data-chat tabIndex={-1} aria-label="General chat" hidden={!open} onKeyDown={(e) => { if (isEscape(e)) onClose() }}
-      className="fixed inset-x-0 bottom-0 z-20 max-h-[70vh] space-y-4 overflow-y-auto border-t border-border bg-surface-raised p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow md:inset-y-0 md:left-auto md:max-h-none md:w-96 md:border-l md:border-t-0">
+      className="fixed inset-x-0 bottom-0 z-20 max-h-(--exam-sheet) space-y-4 overflow-y-auto border-t border-border bg-surface-raised p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow md:inset-y-0 md:left-auto md:max-h-none md:w-(--exam-drawer) md:border-l md:border-t-0">
       <div className="flex items-center justify-between">
         <h2 className="font-medium">General chat</h2>
         <button type="button" onClick={onClose} className={ACTION}>Close</button>

@@ -83,10 +83,10 @@ describe('exam page general chat', () => {
     renderExam()
     await screen.findByText(q5.prompt)
     const page = screen.getByRole('main').parentElement!
-    expect(page).not.toHaveClass('md:pr-96')
+    expect(page).not.toHaveClass('md:pr-(--exam-drawer)')
     await userEvent.click(screen.getByRole('button', { name: /^chat$/i }))
-    expect(drawer()).toHaveClass('fixed', 'inset-x-0', 'bottom-0', 'md:inset-y-0', 'md:left-auto', 'md:w-96')
-    expect(page).toHaveClass('md:pr-96')   // on a wide screen the page gives the open drawer its width
+    expect(drawer()).toHaveClass('fixed', 'inset-x-0', 'bottom-0', 'md:inset-y-0', 'md:left-auto', 'md:w-(--exam-drawer)')
+    expect(page).toHaveClass('md:pr-(--exam-drawer)')   // on a wide screen the page gives the open drawer its width
   })
 
   it('keeps a message that was refused, to send again', async () => {

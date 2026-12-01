@@ -425,7 +425,7 @@ const SEGMENT: Record<QuestionStatus, string> = {
 function Outline({ progress }: { progress: Progress[] }) {
   const [listed, setListed] = useState(false)
   return (
-    <nav aria-label="Questions"
+    <nav aria-label="Questions" data-listed={listed}
       className="min-w-0 @max-[60rem]:col-[1/3] @max-[60rem]:row-[1/3] @max-[60rem]:grid @max-[60rem]:grid-cols-subgrid @max-[60rem]:grid-rows-subgrid @min-[60rem]:-m-1 @min-[60rem]:space-y-4 @min-[60rem]:overflow-y-auto @min-[60rem]:p-1">
       <div className="relative flex flex-col gap-1 @max-[60rem]:row-start-2 @max-[60rem]:rounded @max-[60rem]:border @max-[60rem]:border-ink-muted @max-[60rem]:px-3 @max-[60rem]:py-1.5 @max-[60rem]:select-none @min-[60rem]:gap-4">
         <p id="progress" className="text-sm font-semibold">{progress.filter(isReady).length} of {progress.length} ready</p>
@@ -438,7 +438,7 @@ function Outline({ progress }: { progress: Progress[] }) {
         </button>
       </div>
       <ol onClick={() => setListed(false)}
-        className={`@max-[60rem]:col-span-2 @max-[60rem]:row-start-1 @max-[60rem]:mb-2 @max-[60rem]:max-h-[45dvh] @max-[60rem]:overflow-y-auto @max-[60rem]:p-1 ${listed ? '' : '@max-[60rem]:hidden'}`}>
+        className={`@max-[60rem]:col-span-2 @max-[60rem]:row-start-1 @max-[60rem]:mb-2 @max-[60rem]:max-h-(--exam-list) @max-[60rem]:overflow-y-auto @max-[60rem]:p-1 ${listed ? '' : '@max-[60rem]:hidden'}`}>
         {progress.map(({ n, href, status }) => (
           <li key={n}>
             <a href={href} className="flex min-h-9 items-center justify-between gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-surface-raised @max-[60rem]:min-h-11 @max-[60rem]:hover:bg-surface">
@@ -887,7 +887,7 @@ function ExamBody(props: PageProps) {
   return (
     <QuoteContext.Provider value={quote}>
       {/* on a wide screen an open drawer takes its width from the page, so nothing hides behind it */}
-      <div className={`flex grow flex-col ${chatOpen ? 'md:pr-96' : ''}`}>
+      <div className={`flex grow flex-col ${chatOpen ? 'md:pr-(--exam-drawer)' : ''}`}>
         {/* the layout follows its width, so it has no padding of its own; it fills the screen, so the bar is at the bottom */}
         <main data-chat-open={chatOpen} className="exam-page group/page @container flex grow flex-col">
           <div className="mx-auto flex w-full max-w-[46rem] grow flex-col gap-4 px-4 pt-6 @3xl:px-6 @3xl:pt-8 @min-[60rem]:grid @min-[60rem]:max-w-5xl @min-[60rem]:grid-cols-[minmax(0,44rem)_13.5rem] @min-[60rem]:content-start @min-[60rem]:items-start @min-[60rem]:gap-x-10 @min-[60rem]:pb-20">
@@ -895,7 +895,7 @@ function ExamBody(props: PageProps) {
             {data && (
               <>
                 {/* below `md`, its end can scroll clear of an open sheet */}
-                <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-[70vh]">
+                <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-(--exam-sheet)">
                   <StateView data={data} answer={answer} unsent={unsent} focusable={keptFocus.focusable} />
                 </div>
                 <Dock data={data} answers={unsent.answers}>
