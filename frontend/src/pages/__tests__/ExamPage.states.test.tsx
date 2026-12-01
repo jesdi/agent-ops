@@ -49,6 +49,16 @@ describe('a state without questions', () => {
   })
 })
 
+// also one that is the name of a built-in property
+it.each(['paused', 'constructor'])('shows the page, and says nothing, in the state %s, which it does not know', async (state) => {
+  const { refresh } = await openExamPage(() => HttpResponse.json(open))
+  await refresh({ ...open, state, exam: null, attempts: [{ ...graded(1, false), general: [] }] })
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Exam for jesdi/general-skills #240')
+  expect(screen.getByRole('button', { name: 'Chat' })).toBeVisible()
+  expect(region()).toBeEmptyDOMElement()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
 describe('the status region', () => {
   it('is the same one through loading, every state and a gone exam, and says each once', async () => {
     const { refresh, refreshWith } = await openExamPage(gone, /There is no exam/)

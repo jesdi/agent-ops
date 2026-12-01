@@ -688,9 +688,9 @@ function AnswersNoticeText({ data, unsent }: { data: ExamView; unsent: Unsent })
 
 type NoticeProps = { data: ExamView; unsent: Unsent; refresh: Refresh }
 
-/** What the status region says once an exam has loaded: its state, then the notices. */
+/** What the status region says once an exam has loaded: its state, if the page knows it, then the notices. */
 function Said({ data, unsent, refresh }: NoticeProps) {
-  const status = STATUS[data.state](data)
+  const status = Object.hasOwn(STATUS, data.state) && STATUS[data.state](data)
   return (
     <>
       {status && <div key={stageOf(data)} className="col-span-2 row-start-1">{status}</div>}
