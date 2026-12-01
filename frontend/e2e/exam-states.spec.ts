@@ -169,6 +169,24 @@ const BAD: Record<string, [html: string, why: RegExp]> = {
   'a radio that is too faint': [on('<input type="radio" style="opacity: 0.4">a'), /^radio .*: [12]\./],
   'a field it does not know': [on('<input type="text" style="border: 1px solid #000">a'), /^text .*: its own look is not measured$/],
 }
+test('an error and the new-exam notice are as wide as the questions, at each width of the page', async ({ page }) => {
+  await page.route(API, json(open))
+  await page.goto(PAGE)
+  await submit(page, (route) => route.fulfill({ status: 500, json: { detail: 'The grader is unavailable. '.repeat(12) } }))
+  await expect(page.getByRole('alert').filter({ hasText: 'The grader' })).toBeVisible()
+  await reread(page, json(view('open', 1, [], { exam: exam(), head_sha: '91be07d'.padEnd(40, '0') })), NEW_EXAM)
+  for (const width of [1280, 1000, 960, 959, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    const card = (await page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Question 1', exact: true }) }).boundingBox())!
+    for (const of of [page.getByRole('alert').filter({ hasText: 'The grader' }), page.getByText(NEW_EXAM)]) {
+      const at = (await of.boundingBox())!
+      expect(at.x, `${width}px`).toBe(card.x)
+      expect(at.x + at.width, `${width}px`).toBeLessThanOrEqual(card.x + card.width)
+    }
+    expect((await page.getByRole('alert').filter({ hasText: 'The grader' }).boundingBox())!.width, `${width}px`).toBe(card.width)
+  }
+})
+
 test('the measures reject what is too faint, and what they cannot measure', async ({ page }) => {
   await page.setContent(on(`<p style="${INK}">a</p><button style="background: #fff; color: #000; border: 1px solid #949494">b</button>`))
   const good = await measure(page)

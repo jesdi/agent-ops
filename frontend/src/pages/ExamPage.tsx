@@ -671,7 +671,7 @@ function ExamLine({ debt, attempt, head_sha }: ExamView) {
 
 function Title({ data }: { data: ExamView }) {
   return (
-    <div className="space-y-1">
+    <div className="space-y-1 @min-[60rem]:col-span-2">
       <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
       <ExamLine {...data} />
     </div>
@@ -791,18 +791,20 @@ function useKeptFocus() {
 /** The top of the page: its title, then its messages. One status region holds the text of them all, but for errors, which are
  *  alerts. It stays mounted whatever the page shows, as only what is added to a region that was already there is sure to
  *  be announced, and it reads only that: a status is otherwise read whole. Its grid is shared with the notices' buttons.
- *  Beside the outline it is as wide as the questions: 16rem is the outline and its gap. */
+ *  Beside the outline, the title is as wide as the page, and all the rest as wide as the questions, in their column. */
 function Top({ data, unloaded, answer, unsent, refresh, top, focusable }: PageProps & ReturnType<typeof useKeptFocus>) {
   return (
-    <div ref={top} className="rounded wrap-anywhere @min-[60rem]:col-span-2">
+    <div ref={top} className="rounded wrap-anywhere @min-[60rem]:col-span-2 @min-[60rem]:grid @min-[60rem]:grid-cols-subgrid">
       {data && <Title data={data} />}
-      <div className="grid grid-cols-[minmax(0,max-content)_1fr] @min-[60rem]:max-w-[min(44rem,100%-16rem)] grid-rows-[repeat(3,auto)] items-center justify-items-start gap-x-3">
-        <div role="status" aria-atomic="false" className="col-span-2 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid items-center">
-          {data ? <Said data={data} unsent={unsent} refresh={refresh} /> : <UnloadedStatus {...unloaded} />}
+      <div>
+        <div className="grid grid-cols-[minmax(0,max-content)_1fr] grid-rows-[repeat(3,auto)] items-center justify-items-start gap-x-3">
+          <div role="status" aria-atomic="false" className="col-span-2 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid items-center">
+            {data ? <Said data={data} unsent={unsent} refresh={refresh} /> : <UnloadedStatus {...unloaded} />}
+          </div>
+          {data && <NoticeButtons data={data} unsent={unsent} refresh={refresh} focusable={focusable} />}
         </div>
-        {data && <NoticeButtons data={data} unsent={unsent} refresh={refresh} focusable={focusable} />}
+        {data ? <Errors data={data} answer={answer} refresh={refresh} /> : <UnloadedError {...unloaded} />}
       </div>
-      {data ? <Errors data={data} answer={answer} refresh={refresh} /> : <UnloadedError {...unloaded} />}
     </div>
   )
 }
