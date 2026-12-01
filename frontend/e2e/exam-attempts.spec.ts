@@ -132,6 +132,27 @@ for (const width of [1280, 390]) {
     }
   })
 
+  test(`an attempt that closes while focus is in it leaves focus on its row, at ${width}px`, async ({ page }) => {
+    const { show } = await openPage(page, generating(graded(1)), width)
+    // each stage closes it: first as it becomes a row, then as the open row it was left as
+    for (const next of [followUp(graded(1)), view('grading', 2, [graded(1), ungraded])]) {
+      await item(page, 3).getByRole('button', { name: 'Ask', exact: true }).focus()
+      await show(next)
+      await expect(row(page)).toHaveAttribute('aria-expanded', 'false')
+      await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+      await expect(row(page)).toBeFocused()
+      expect(await isInFront(row(page))).toBe(true)
+      if (next.state === 'open') await page.keyboard.press('Enter')
+    }
+    // focus elsewhere stays there
+    const ask = item(page, 1, 2).getByRole('button', { name: 'Ask', exact: true })
+    await row(page).press('Enter')
+    await ask.focus()
+    await show(view('passed', 2, [graded(1), graded(2)]))
+    await expect(row(page)).toHaveAttribute('aria-expanded', 'false')
+    await expect(row(page)).not.toBeFocused()
+  })
+
   test(`focus on each row and in an open one is clear of the bar, at ${width}px`, async ({ page }) => {
     await openPage(page, followUp(...[1, 2, 3].map((n) => graded(n))), width)
     for (const n of [1, 2, 3]) await expectClosed(page, n)

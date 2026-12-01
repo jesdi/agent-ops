@@ -248,11 +248,11 @@ const verdictOf = ({ passed }: ExamResult) => (passed ? 'Passed' : 'Failed')
 const scoreOf = ({ score, max }: ExamResult) => `Score ${score} / ${max}`
 
 /** The button that opens and closes an earlier attempt: it names no concept, and takes no selection. */
-function AttemptRow({ attempt, result, open, onToggle }: {
-  attempt: number; result: ExamResult | null; open: boolean; onToggle: () => void
+function AttemptRow({ ref, attempt, result, open, onToggle }: {
+  ref: Ref<HTMLButtonElement>; attempt: number; result: ExamResult | null; open: boolean; onToggle: () => void
 }) {
   return (
-    <button type="button" aria-expanded={open} onClick={onToggle}
+    <button ref={ref} type="button" aria-expanded={open} onClick={onToggle}
       className="flex min-h-12 w-full items-center gap-2 rounded-lg px-4 py-2.5 text-left select-none hover:bg-surface-raised">
       <Chevron expanded={open} />
       <span className="min-w-0 grow">{[`Attempt ${attempt}`, ...(result ? [verdictOf(result), scoreOf(result)] : [])].join(' · ')}</span>{' '}
@@ -261,16 +261,28 @@ function AttemptRow({ attempt, result, open, onToggle }: {
   )
 }
 
+/** If focus is in a `review` when it closes, moves the focus to its `row`. */
+function useRowFocus(closed: boolean) {
+  const row = useRef<HTMLButtonElement>(null)
+  const review = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (closed && review.current!.contains(document.activeElement)) row.current!.focus()
+  }, [closed])
+  return { row, review }
+}
+
 /** A submitted attempt: in full if it is the exam's current one, or else in a row. A closed row is `hidden`, not a closed
  *  `<details>`: a search can find text in one of those, and a link to a question in it opens it. Its threads stay mounted,
  *  also when the attempt becomes a row, so a running reply is still followed. */
 function Attempt({ data, kept }: { data: ExamView; kept: ExamAttempt }) {
   const [open, toggle] = useRow(data)
   const earlier = kept.attempt !== data.attempt
+  const closed = earlier && !open
+  const { row, review } = useRowFocus(closed)
   return (
     <div className={earlier ? 'rounded-lg border border-ink-muted' : 'not-first:pt-5'}>
-      {earlier && <AttemptRow attempt={kept.attempt} result={kept.result} open={open} onToggle={toggle} />}
-      <div hidden={earlier && !open} className={earlier ? 'border-t p-4 @3xl:p-6' : ''}>
+      {earlier && <AttemptRow ref={row} attempt={kept.attempt} result={kept.result} open={open} onToggle={toggle} />}
+      <div ref={review} hidden={closed} className={earlier ? 'border-t p-4 @3xl:p-6' : ''}>
         <AttemptReview data={data} kept={kept} />
       </div>
     </div>
