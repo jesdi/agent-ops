@@ -151,16 +151,19 @@ function Turn({ turn, onRetry, describedBy }: {
       {turn.kind !== 'tip' && <p className="whitespace-pre-wrap text-ink-muted">{turn.message}</p>}
       <ReplyText text={turn.text} />
       {turn.error && (
-        <p role="alert" className="text-failed-fg">
-          {turn.error} {onRetry && <button type="button" aria-describedby={describedBy} onClick={onRetry} className={ACTION}>Retry</button>}
+        <p className="text-failed-fg">
+          <span role="alert">{turn.error}</span> {onRetry && <button type="button" aria-describedby={describedBy} onClick={onRetry} className={ACTION}>Retry</button>}
         </p>
       )}
     </div>
   )
 }
 
+/** A disabled button of the exam page: it can still be read. */
+export const DISABLED = 'disabled:cursor-not-allowed disabled:border-dashed disabled:border-ink-muted disabled:bg-transparent disabled:text-ink-muted'
+
 /** The exam page's buttons, tall enough to tap. */
-export const ACTION = 'min-h-11 rounded border px-3 text-sm disabled:opacity-50'
+export const ACTION = `min-h-11 rounded border border-ink-muted px-3 text-sm ${DISABLED}`
 
 type Chat = ReturnType<typeof useChat>
 

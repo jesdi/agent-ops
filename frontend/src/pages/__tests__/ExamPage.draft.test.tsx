@@ -1,4 +1,4 @@
-import { act, cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -228,7 +228,7 @@ describe('exam page draft', () => {
     store(draftOf(ANSWERS))
     await openExamPage()
     expectAnswers()
-    expect(screen.getByText(RESTORED)).toHaveAttribute('role', 'status')
+    expect(within(screen.getByRole('status')).getByText(RESTORED)).toBeVisible()
     expectNoNotice()
     expect(stored()).toEqual(draftOf(ANSWERS))
     await userEvent.click(clear())

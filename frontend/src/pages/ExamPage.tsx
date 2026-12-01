@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useParams } from 'react-router'
@@ -9,9 +9,8 @@ import {
   answerTo, attemptKey, checkDraft, deleteDraft, examIdentity, hasAnswers, identityKey, isAnswer, isSubmitted, sameExam, saveDraft, validAnswers,
   type Answers, type Draft, type ExamIdentity, type StoredDraft,
 } from '../lib/examDraft'
-import { PRIMARY } from '../lib/controls'
 import { chip } from '../lib/tone'
-import { ACTION, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
+import { ACTION, DISABLED, ExamThread, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
 import { Chevron } from '../components/Chevron'
 import { Diff, ExamText } from '../components/ExamText'
 
@@ -139,7 +138,7 @@ function Answer({ q, heading, value, draft, onChange }: {
   return (
     <div role="radiogroup" aria-labelledby={promptId(heading)} aria-describedby={heading} className="space-y-2">
       {(q.options ?? []).map((option, i) => (
-        <label key={option} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border px-3 py-2.5 hover:border-ink-muted has-checked:border-ink has-checked:bg-surface has-checked:inset-ring has-checked:inset-ring-ink">
+        <label key={option} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-ink-muted px-3 py-2.5 hover:border-ink has-checked:border-ink has-checked:bg-surface has-checked:inset-ring has-checked:inset-ring-ink">
           <input type="radio" name={heading} checked={value === i} onChange={() => onChange(i)} className="mt-0.75 size-4.5 shrink-0 accent-ink" />
           <span className="min-w-0">{option}</span>
         </label>
@@ -228,10 +227,13 @@ function Summary({ attempt, result, questions }: { attempt: number; result: Exam
 const resultOf = (data: ExamView, { attempt, result }: ExamAttempt) =>
   (data.state === 'grading' && attempt === data.attempt ? null : result)
 
-/** Whether a row is open. It starts closed in each stage: a state of one attempt. This changes in the render that first
- *  has the stage, so nothing shows in between. */
-function useRow({ state, attempt }: ExamView) {
-  const stage = `${state} ${attempt}`
+/** A stage of the exam: a state of one attempt. */
+const stageOf = ({ state, attempt }: ExamView) => `${state} ${attempt}`
+
+/** Whether a row is open. It starts closed in each stage. This changes in the render that first has the stage, so nothing
+ *  shows in between. */
+function useRow(data: ExamView) {
+  const stage = stageOf(data)
   const [open, setOpen] = useState(false)
   const [seen, setSeen] = useState(stage)
   if (stage !== seen) {
@@ -516,7 +518,7 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
       </ol>
       <div className="space-y-4 border-t pt-5">
         <Missing progress={progress} />
-        <button type="submit" disabled={!ready} className={`${PRIMARY} min-h-11`}>{pending ? 'Submitting…' : 'Submit answers'}</button>
+        <button type="submit" disabled={!ready} className={`min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</button>
       </div>
     </form>
   )
@@ -582,65 +584,26 @@ type ViewProps = { data: ExamView; answer: Answering; unsent: Unsent }
 /** The last refresh of the exam: whether it failed, so the page can be out of date, and how to try again. */
 type Refresh = { failed: boolean; again: () => void }
 
-// what each exam state says below the notices; any other state says nothing
-const STATUS: Partial<Record<ExamState, (data: ExamView) => ReactNode>> = {
-  generating: () => <p>Generating the exam…</p>,
-  grading: () => <p>Grading your answers…</p>,
-  error: ({ detail }) => <p className="text-failed-fg">{detail}</p>,
-  passed: ({ debt }) => !debt && <p>The exam status is posted as success.</p>,
-}
+/** The page with no exam to show: none has loaded yet, or `error` says why. `last` is the exam as the page last read it: a
+ *  debt exam is deleted once it is passed. */
+type Unloaded = { error: Error | null; exam: string; last: ExamView | undefined }
+
+type PageProps = { data: ExamView | undefined; unloaded: Unloaded; answer: Answering; unsent: Unsent; refresh: Refresh }
 
 /** The states that show the submitted attempts. Their questions stay open to chat, but take no tip. */
 const REVIEWED: ExamState[] = ['generating', 'grading', 'passed', 'open']
 
-/** What each state shows below the notices. It is one tree, so the attempts and their threads stay mounted when only the
+/** What each state shows below the messages. It is one tree, so the attempts and their threads stay mounted when only the
  *  state changes. */
 function StateView({ data, answer, unsent }: ViewProps) {
   const exam = data.state === 'open' && data.exam
   return (
     <>
-      {STATUS[data.state]?.(data)}
       {REVIEWED.includes(data.state) && <Attempts data={data} />}
       {exam && (
         <AttemptForm key={identityKey(examIdentity(data, exam))} data={data} exam={exam} unsent={unsent}
           pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} />
       )}
-    </>
-  )
-}
-
-function RefreshFailed({ open, again }: { open: boolean; again: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p role="status">Couldn't refresh.{open && ' Your answers are still here.'}</p>
-      <button type="button" onClick={again} className={ACTION}>Try again</button>
-    </div>
-  )
-}
-
-function DraftRestored({ clear }: { clear: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p role="status">Draft restored from this browser</p>
-      <button type="button" onClick={clear} className={ACTION}>Clear</button>
-    </div>
-  )
-}
-
-/** What became of unsent answers, while the exam is open. */
-function UnsentNotice({ open, unsent: { notice, clear } }: { open: boolean; unsent: Unsent }) {
-  if (!open) return null
-  if (notice === 'restored') return <DraftRestored clear={clear} />
-  return notice && <p role="status">This is a new exam. Your earlier answers weren't carried over.</p>
-}
-
-function Notices({ data: { state }, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
-  return (
-    <>
-      {refresh.failed && <RefreshFailed open={state === 'open'} again={refresh.again} />}
-      <UnsentNotice open={state === 'open'} unsent={unsent} />
-      {answer.changed && !refresh.failed && <p role="alert">The exam has changed; it was reloaded.</p>}
-      {answer.error && <p role="alert" className="text-failed-fg">{answer.error}</p>}
     </>
   )
 }
@@ -651,8 +614,162 @@ function ExamLine({ debt, attempt, head_sha }: ExamView) {
   return parts.length > 0 && <p className="text-sm text-ink-muted">{parts.join(' · ')}</p>
 }
 
+function Title({ data }: { data: ExamView }) {
+  return (
+    <div className="space-y-1">
+      <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
+      <ExamLine {...data} />
+    </div>
+  )
+}
+
+/** Whether the latest submitted attempt failed. One with no result has not. */
+const hasFailed = ({ attempts }: ExamView) => attempts.at(-1)?.result?.passed === false
+
+const StateCard = ({ children }: { children: ReactNode }) =>
+  <div className="mt-4 space-y-1 rounded-lg border border-border bg-surface-raised p-4 @3xl:px-6">{children}</div>
+
+const StateText = ({ text }: { text: string }) => <p className="text-sm text-ink-muted">{text}</p>
+
+const NoExam = ({ title, text }: { title: string; text: string }) =>
+  <StateCard><h2 className="font-medium">{title}</h2><StateText text={text} /></StateCard>
+
+/** What each state says. An error is an alert. Where nothing on the page says a state in words, only screen readers get them. */
+const STATUS: Record<ExamState, (data: ExamView) => ReactNode> = {
+  new: () => <NoExam title="Exam requested" text="The server hasn't read the pull request yet." />,
+  skipped: () => <NoExam title="Exam skipped" text="The owner's skip label is on this pull request." />,
+  disabled: () => <NoExam title="Exams are off" text="This repository's config turns exams off." />,
+  generating: (data) => (
+    <StateCard>
+      <p className="font-medium">Generating the exam…</p>
+      {hasFailed(data) && <StateText text="This will be a follow-up on the concepts you missed." />}
+    </StateCard>
+  ),
+  grading: () => <StateCard><p className="font-medium">Grading your answers…</p></StateCard>,
+  open: () => <p className="sr-only">The exam is open.</p>,
+  passed: ({ debt }) => (debt ? <p className="sr-only">The results are ready.</p> : <p className="pt-4">The exam status is posted as success.</p>),
+  error: () => null,
+}
+
+const isCleared = ({ error, last }: Unloaded) => isStatus(error, 404) && last?.debt === true
+
+function UnloadedStatus(unloaded: Unloaded) {
+  if (!unloaded.error) return <p className="text-ink-muted">loading exam…</p>
+  return isCleared(unloaded) && <p>The exam debt for {unloaded.exam} is cleared. Its learning records are kept.</p>
+}
+
+function UnloadedError(unloaded: Unloaded) {
+  const { error, exam } = unloaded
+  if (!error || isCleared(unloaded)) return null
+  return (
+    <p role="alert" className="text-failed-fg">
+      {isStatus(error, 404) ? `There is no exam for ${exam}.` : `exam unavailable: ${error.message}`}
+    </p>
+  )
+}
+
+/** The ids of the notices with a button, which they describe. */
+const REFRESH = 'notice-refresh'
+const RESTORED = 'notice-restored'
+
+/** What became of unsent answers, while the exam is open. */
+const answersNotice = ({ state }: ExamView, { notice }: Unsent) => (state === 'open' ? notice : null)
+
+/** Each exam that takes the place of another has a notice of its own, so it is announced again. */
+function AnswersNoticeText({ data, unsent }: { data: ExamView; unsent: Unsent }) {
+  const notice = answersNotice(data, unsent)
+  if (notice === 'restored') return <p id={RESTORED} className="row-start-3 pt-4">Draft restored from this browser</p>
+  return notice && (
+    <p key={data.exam && identityKey(examIdentity(data, data.exam))} className="col-span-2 row-start-3 pt-4">
+      This is a new exam. Your earlier answers weren't carried over.
+    </p>
+  )
+}
+
+type NoticeProps = { data: ExamView; unsent: Unsent; refresh: Refresh }
+
+/** What the status region says once an exam has loaded: its state, then the notices. */
+function Said({ data, unsent, refresh }: NoticeProps) {
+  const status = STATUS[data.state](data)
+  return (
+    <>
+      {status && <div key={stageOf(data)} className="col-span-2 row-start-1">{status}</div>}
+      {refresh.failed && (
+        <p id={REFRESH} className="row-start-2 pt-4">Couldn't refresh.{data.state === 'open' && ' Your answers are still here.'}</p>
+      )}
+      <AnswersNoticeText data={data} unsent={unsent} />
+    </>
+  )
+}
+
+/** The notices' buttons, each beside its notice. `button` is for each one. */
+function NoticeButtons({ data, unsent, refresh, button }: NoticeProps & { button: Ref<HTMLButtonElement> }) {
+  return (
+    <>
+      {refresh.failed && (
+        <button ref={button} type="button" aria-describedby={REFRESH} onClick={refresh.again} className={`col-start-2 row-start-2 mt-4 whitespace-nowrap ${ACTION}`}>Try again</button>
+      )}
+      {answersNotice(data, unsent) === 'restored' && (
+        <button ref={button} type="button" aria-describedby={RESTORED} onClick={unsent.clear} className={`col-start-2 row-start-3 mt-4 whitespace-nowrap ${ACTION}`}>Clear</button>
+      )}
+    </>
+  )
+}
+
+function Errors({ data: { state, detail }, answer, refresh }: { data: ExamView; answer: Answering; refresh: Refresh }) {
+  return (
+    <>
+      {state === 'error' && detail && <p role="alert" className="pt-4 text-failed-fg">{detail}</p>}
+      {answer.changed && !refresh.failed && <p role="alert" className="pt-4">The exam has changed; it was reloaded.</p>}
+      {answer.error && <p role="alert" className="pt-4 text-failed-fg">{answer.error}</p>}
+    </>
+  )
+}
+
+/** Focuses something that can't have focus once it leaves, so a click on it still takes none. It is still the active element
+ *  in a blur that is only the window's. */
+function focusOnce(el: HTMLElement) {
+  el.tabIndex = -1
+  el.onblur = () => { if (el !== document.activeElement) el.removeAttribute('tabindex') }
+  el.focus()
+}
+
+/** When a notice's button goes away while it has the focus, moves the focus to the page's heading, or to its messages
+ *  when the exam is gone too. */
+function useKeptFocus() {
+  const top = useRef<HTMLDivElement>(null)
+  const lost = useRef(false)
+  // this cleanup runs just before the button is removed, so it can still have the focus; the effect runs once it is gone
+  const button = useCallback((el: HTMLButtonElement) => () => { lost.current ||= el === document.activeElement }, [])
+  useLayoutEffect(() => {
+    if (lost.current) focusOnce(top.current!.querySelector('h1') ?? top.current!)
+    lost.current = false
+  })
+  return { top, button }
+}
+
+/** The top of the page: its title, then its messages. One status region holds the text of them all, but for errors, which are
+ *  alerts. It stays mounted whatever the page shows, as only what is added to a region that was already there is sure to
+ *  be announced, and it reads only that: a status is otherwise read whole. Its grid is shared with the notices' buttons. */
+function Top({ data, unloaded, answer, unsent, refresh }: PageProps) {
+  const { top, button } = useKeptFocus()
+  return (
+    <div ref={top} className="rounded wrap-anywhere @min-[60rem]:col-span-2">
+      {data && <Title data={data} />}
+      <div className="grid max-w-[44rem] grid-cols-[minmax(0,max-content)_1fr] grid-rows-[repeat(3,auto)] items-center justify-items-start gap-x-3">
+        <div role="status" aria-atomic="false" className="col-span-2 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid items-center">
+          {data ? <Said data={data} unsent={unsent} refresh={refresh} /> : <UnloadedStatus {...unloaded} />}
+        </div>
+        {data && <NoticeButtons data={data} unsent={unsent} refresh={refresh} button={button} />}
+      </div>
+      {data ? <Errors data={data} answer={answer} refresh={refresh} /> : <UnloadedError {...unloaded} />}
+    </div>
+  )
+}
+
 /** Each attempt's general chat the page shows, oldest first: those that take a message now, and those that have one. */
-function generalChats(data: ExamView): GeneralThread[] {
+function generalChats(data: ExamView | undefined): GeneralThread[] {
+  if (!data) return []
   const all = [...data.attempts, ...(data.exam ? [{ ...data.exam, attempt: data.attempt }] : [])]
   return all.filter((a) => a.chat || a.general.length > 0)
     .map((a) => ({ target: chatTarget(data, a.attempt), thread: a.general, chat: a.chat }))
@@ -690,9 +807,10 @@ function useSelectionQuote(attempt: number | undefined) {
 }
 
 /** The general chat's drawer. Its button moves focus into it, and closing it moves focus back to that button, each once the
- *  page shows the change; a quote only opens it, as moving focus could end the selection. */
-function useDrawer() {
+ *  page shows the change; a quote only opens it, as moving focus could end the selection. It closes once the exam is gone. */
+function useDrawer(loaded: boolean) {
   const [open, setOpen] = useState(false)
+  if (open && !loaded) setOpen(false)
   const button = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLElement>(null)
   const close = () => {
@@ -707,10 +825,21 @@ function useDrawer() {
   return { open, button, panel, close, toggle: open ? close : enter, show: () => setOpen(true) }
 }
 
-function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refresh }) {
+function Chat({ ref, open, onClick }: { ref: Ref<HTMLButtonElement>; open: boolean; onClick: () => void }) {
+  return (
+    <button ref={ref} type="button" aria-expanded={open} onClick={onClick}
+      className={`${ACTION} shrink-0 bg-surface-raised font-medium @max-[60rem]:col-start-2 @max-[60rem]:row-start-2`}>
+      Chat
+    </button>
+  )
+}
+
+/** The page, as one tree whether or not an exam is loaded, so its status region stays mounted. */
+function ExamBody(props: PageProps) {
+  const { data, answer, unsent } = props
   const chats = generalChats(data)
   const quote = useSelectionQuote(chats.findLast((c) => c.chat)?.target.attempt)
-  const { open, button, panel, close, toggle, show } = useDrawer()
+  const { open, button, panel, close, toggle, show } = useDrawer(data !== undefined)
   const chatOpen = open && chats.length > 0
   return (
     <QuoteContext.Provider value={quote}>
@@ -719,38 +848,24 @@ function ExamBody({ data, answer, unsent, refresh }: ViewProps & { refresh: Refr
         {/* the layout follows its width, so it has no padding of its own; it fills the screen, so the bar is at the bottom */}
         <main data-chat-open={chatOpen} className="exam-page group/page @container flex grow flex-col">
           <div className="mx-auto flex w-full max-w-[46rem] grow flex-col gap-4 px-4 pt-6 @3xl:px-6 @3xl:pt-8 @min-[60rem]:grid @min-[60rem]:max-w-5xl @min-[60rem]:grid-cols-[minmax(0,44rem)_13.5rem] @min-[60rem]:content-start @min-[60rem]:items-start @min-[60rem]:gap-x-10 @min-[60rem]:pb-20">
-            <div className="space-y-4 @min-[60rem]:col-span-2">
-              <div className="space-y-1">
-                <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
-                <ExamLine {...data} />
-              </div>
-              <Notices data={data} answer={answer} unsent={unsent} refresh={refresh} />
-            </div>
-            {/* below `md`, its end can scroll clear of an open sheet */}
-            <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-[70vh]">
-              <StateView data={data} answer={answer} unsent={unsent} />
-            </div>
-            <Dock data={data} answers={unsent.answers}>
-              {chats.length > 0 && (
-                <button ref={button} type="button" aria-expanded={chatOpen} onClick={toggle}
-                  className={`${ACTION} shrink-0 border-ink-muted bg-surface-raised font-medium @max-[60rem]:col-start-2 @max-[60rem]:row-start-2`}>
-                  Chat
-                </button>
-              )}
-            </Dock>
+            <Top {...props} />
+            {data && (
+              <>
+                {/* below `md`, its end can scroll clear of an open sheet */}
+                <div className="min-w-0 space-y-8 pb-6 max-md:group-data-[chat-open=true]/page:pb-[70vh]">
+                  <StateView data={data} answer={answer} unsent={unsent} />
+                </div>
+                <Dock data={data} answers={unsent.answers}>
+                  {chats.length > 0 && <Chat ref={button} open={chatOpen} onClick={toggle} />}
+                </Dock>
+              </>
+            )}
           </div>
         </main>
       </div>
       {chats.length > 0 && <GeneralChat ref={panel} chats={chats} open={chatOpen} onQuote={show} onClose={close} />}
     </QuoteContext.Provider>
   )
-}
-
-/** `last` is the exam as the page last read it: a debt exam is deleted once it is passed. */
-function ExamError({ error, exam, last }: { error: Error; exam: string; last: ExamView | undefined }) {
-  if (!isStatus(error, 404)) return <p className="p-4 text-failed-fg">exam unavailable: {error.message}</p>
-  if (last?.debt) return <p className="p-4">The exam debt for {exam} is cleared. Its learning records are kept.</p>
-  return <p className="p-4 text-failed-fg">There is no exam for {exam}.</p>
 }
 
 export function ExamPage() {
@@ -764,9 +879,9 @@ function ExamVisit({ owner, name, pr }: { owner: string; name: string; pr: strin
   const data = loaded ? exam.data : undefined
   const answer = useAnswerExam(owner, name, pr, exam.data)
   const unsent = useUnsent(data, exam.dataUpdatedAt)
-  if (!loaded && exam.isError && exam.isFetchedAfterMount) {
-    return <ExamError error={exam.error} exam={`${owner}/${name}#${pr}`} last={exam.data} />
-  }
-  if (!data) return <p className="p-4 text-ink-muted">loading exam…</p>
-  return <ExamBody data={data} answer={answer} unsent={unsent} refresh={{ failed: exam.isError, again: () => void exam.refetch() }} />
+  const error = !loaded && exam.isFetchedAfterMount ? exam.error : null
+  return (
+    <ExamBody data={data} unloaded={{ error, exam: `${owner}/${name}#${pr}`, last: exam.data }} answer={answer} unsent={unsent}
+      refresh={{ failed: exam.isError, again: () => void exam.refetch() }} />
+  )
 }
