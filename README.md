@@ -370,9 +370,18 @@ A claimed issue labelled `sentry-source` with neither `reproduced` nor
 session follows `diagnosing-bugs`, changes no product code and runs on a model
 from `models.reproduce`; every token it gets has read permissions only and its
 token directory holds no commit-signing key. The stage name is saved in the task
-file, so a release from before it cannot load such a task. Before a rollback,
-every task in `reproduce` must finish or be canceled. A task file written before
-this stage still loads (its `attempt` is empty).
+file, and it stays there when the task finishes or is canceled, so a release from
+before it cannot load such a file and stops claiming. Before a rollback, every
+task in `reproduce` must finish or be canceled, then every task file still naming
+the stage must leave the state dir (with the dispatcher stopped):
+
+```sh
+cd ~/agent-ops-state && mkdir -p reproduce-archive
+grep -l '"stage": "reproduce"' task-*.json | xargs -r mv -t reproduce-archive/
+```
+
+Move them back after rolling forward again. A task file written before this stage
+still loads (its `attempt` is empty).
 
 With outcome `not-reproduced` the issue gets the attempts comment and the
 `not-reproduced` label, is closed as not planned and its card moves to Wont do;
