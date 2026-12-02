@@ -95,7 +95,11 @@ class Store:
                 for key, entry in self._backlog().items()
                 if key.startswith(f"{org}/") and entry["slug"] == project}
 
-    def drop_backlog(self, org: str, issue_id: str) -> None:
+    def drop_backlog(self, org: str, issue_id: str, project: str | None = None) -> None:
+        """With `project`, only while the entry is that project's: the issue
+        may have moved to another one, which saved it since."""
         backlog = self._backlog()
-        if backlog.pop(f"{org}/{issue_id}", None) is not None:
+        entry = backlog.get(f"{org}/{issue_id}")
+        if entry is not None and project in (None, entry["slug"]):
+            del backlog[f"{org}/{issue_id}"]
             write_json_atomic(self._dir / "backlog.json", backlog)

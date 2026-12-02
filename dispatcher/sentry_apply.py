@@ -169,7 +169,7 @@ class _Job:
         if back_since:
             self.store.add_backlog(self.run.org, self.run.project, self.issue_id, back_since)
         else:
-            self.store.drop_backlog(self.run.org, self.issue_id)
+            self.store.drop_backlog(self.run.org, self.issue_id, self.run.project)
         if self.record.pending:
             self.record.pending = None
             self.save()

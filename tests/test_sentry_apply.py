@@ -452,7 +452,7 @@ def test_a_crash_while_closing_does_not_post_twice(world):
     world.github.existing(640)
     store = world.store()
 
-    def crash(org, issue_id):
+    def crash(*args):
         raise Crash()
 
     store.drop_backlog = crash
@@ -499,3 +499,17 @@ def test_repo_issue_raises_a_network_error_that_names_404(monkeypatch):
     monkeypatch.setattr(github, "_run", fake_run)
     with pytest.raises(subprocess.CalledProcessError):
         github.GitHubClient().repo_issue("o/r", 404)
+
+
+def test_ending_an_attempt_keeps_another_projects_backlog_entry(world):
+    world.sentry.noop.add("add_note")
+    assert world.apply(verdict("bug")).pending
+    world.sentry.noop.clear()
+    # It moved to another mapped project, whose selection saved it.
+    world.sentry.issues["4501"]["project"] = {"slug": "pe-backend"}
+    added = NOW - timedelta(days=2)
+    world.store().add_backlog(ORG, "pe-backend", "4501", added)
+
+    assert world.resume().skipped
+    assert world.store().record(ORG, "4501").pending is None
+    assert world.store().backlog(ORG, "pe-backend") == {"4501": added}
