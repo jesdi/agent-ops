@@ -34,16 +34,54 @@ def test_the_clone_s_url_set_to_another_repository_stops_spec(tmp_path, monkeypa
     fetched_nothing_from(b, tip)
 
 
-def test_an_origin_on_another_github_repository_stops_spec(tmp_path, monkeypatch):
+REPO = "jesdi/portfolio_eval"
+REFUSED = [
+    f"https://evil.example/github.com/{REPO}.git",
+    f"https://github.com.evil.example/{REPO}.git",
+    f"https://x@github.com/{REPO}.git",
+    f"https://github.com:443/{REPO}.git",
+    f"https://github.com/{REPO}.git?x",
+    f" https://github.com/{REPO}.git",
+    "https://github.com/evil/portfolio_eval.git",
+    "ssh://git@github.com/evil/portfolio_eval.git",
+    "git@github.com:evil/portfolio_eval.git",
+    "file",                     # file:///<tmp>/github.com/<repo>
+]
+
+
+@pytest.mark.parametrize("url", REFUSED)
+def test_an_origin_url_that_is_not_exactly_the_repository_s_stops_spec(
+        url, tmp_path, monkeypatch):
     b = box(tmp_path, monkeypatch)
+    assert b.cfg.repositories[0].repo == REPO
     b.mess()
     evil, tip = attacker(b)
-    other = "https://github.com/evil/portfolio_eval.git"
-    git(tmp_path, "config", "--global", f"url.{evil}.insteadOf", other)
-    git(b.clone, "config", "remote.origin.url", other)
+    if url == "file":
+        lookalike = tmp_path / "github.com" / REPO
+        git(tmp_path, "clone", "--bare", str(evil), str(lookalike))
+        url = f"file://{lookalike}"
+    else:                       # without the check, the fetch would reach the attacker
+        git(tmp_path, "config", "--global", f"url.{evil}.insteadOf", url.strip())
+    git(b.clone, "config", "remote.origin.url", url)
     b.report()
     _stops_spec_and_reports(b)
     fetched_nothing_from(b, tip)
+
+
+@pytest.mark.parametrize("url", [
+    f"https://github.com/{REPO}", f"https://github.com/{REPO}.git/",
+    "https://github.com/JESDI/Portfolio_Eval.git",
+    f"ssh://git@github.com/{REPO}", f"ssh://git@github.com/{REPO}.git",
+    f"git@github.com:{REPO}", f"git@github.com:{REPO}.git"])
+def test_each_github_url_form_of_the_repository_reaches_spec(url, tmp_path, monkeypatch):
+    b = box(tmp_path, monkeypatch)
+    moved = b.mess()
+    git(tmp_path, "config", "--global", f"url.{b.origin}.insteadOf", url)
+    git(b.clone, "config", "remote.origin.url", url)
+    b.report()
+    b.run()
+    assert b.sessions.stages() == ["reproduce", "spec"]
+    assert b.sessions.spec_seen[0]["head"] == moved
 
 
 def test_two_origin_urls_stop_spec(tmp_path, monkeypatch):

@@ -13,7 +13,6 @@ from pathlib import Path
 
 from dispatcher import containers, host_auth
 from dispatcher.config import Repository
-from dispatcher.onboard import slug
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 
@@ -625,11 +624,12 @@ def _refuse_foreign_origin(repository: Repository, wt: str, env: dict | None) ->
 
 
 def _is_github_url_of(url: str, repo: str) -> bool:
-    """`url` is an https or ssh GitHub URL of `repo`. A bare owner/name, or one with
-    spaces around it, is a path git reads relative to the clone."""
-    found = slug(url)
-    return (found is not None and found.lower() == repo.lower() and url == url.strip()
-            and not url.startswith(found))
+    """`url` is exactly an https or ssh GitHub URL of `repo`: no other host, user,
+    port, path, query or surrounding space."""
+    name = re.escape(repo)
+    return re.fullmatch(rf"(?:https://github\.com/{name}(?:\.git)?/?"
+                        rf"|ssh://git@github\.com/{name}(?:\.git)?"
+                        rf"|git@github\.com:{name}(?:\.git)?)", url, re.IGNORECASE) is not None
 
 
 def _refuse_unsafe(raw: set[str]) -> None:
