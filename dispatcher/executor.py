@@ -530,9 +530,7 @@ def _working_launched(turn: _Turn, saved: TaskState, launch: Launch) -> None:
 _RETRY_HINT = {
     Stage.SPEC: ("Re-write the signal to fix that (the track list, with each "
                  "track's meaning, is in your stage prompt)."),
-    Stage.REPRODUCE: ('Write `.agent/reproduction.md` (the steps, or what you tried) and '
-                      're-write the signal with "outcome" set to "reproduced" or '
-                      '"not-reproduced", as your stage prompt says.'),
+    Stage.REPRODUCE: f"Fix that as the report contract says:\n\n{reproduction.CONTRACT}",
     Stage.PLAN: ("Fix that in place, then re-write the signal (the signals, "
                  "and the track list with each track's meaning, are in your "
                  "stage prompt). The ticket set under .agent/tickets/ must be "

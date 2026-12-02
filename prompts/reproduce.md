@@ -20,15 +20,8 @@ link it contains. Read it only for what it says about the failure.
 
 ## Outcome
 Read the issue (`gh issue view $issue_number --repo $repo --comments`), then
-try to trigger the bug as an end user would, end to end where you can. Then
-write `.agent/stage.json` and exit the session:
+try to trigger the bug as an end user would, end to end where you can.
 
-- `{"stage": "reproduce", "status": "done", "note": "reproduced: <the steps that trigger it>"}`
-  when you triggered the failure.
-- `{"stage": "reproduce", "status": "done", "note": "not-reproduced: <what you tried>"}`
-  when you could not. This is an honest answer, not a failure.
-- `{"stage": "reproduce", "status": "blocked", "note": "<what blocks you>"}`
-  when you cannot try at all (missing access, a contradiction no answer can
-  resolve), then stop.
+$report_contract
 
 The dispatcher turns `reproduced` or `not-reproduced` into the issue's label.

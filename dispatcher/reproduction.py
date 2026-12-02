@@ -20,6 +20,31 @@ COMMENT_FILE = "reproduction.md"
 MAX_COMMENT_BYTES = 60_000   # under GitHub's comment limit
 
 
+def _example(**fields: str) -> str:
+    return "`" + json.dumps({"stage": "reproduce", **fields}) + "`"
+
+
+# The one report contract of the stage: its prompt quotes it, and so does a retry of a
+# rejected report. `check` reads exactly what it asks for.
+CONTRACT = f"""\
+First write the comment the dispatcher posts on the issue (you never post it) to
+`.agent/{COMMENT_FILE}`, in Markdown, at most {MAX_COMMENT_BYTES} bytes:
+
+- when you triggered the failure: numbered steps, the command that triggers it and
+  the output you observed;
+- when you could not: each attempt and why it did not trigger the failure.
+
+Then write `.agent/stage.json` and exit the session:
+
+- {_example(status="done", outcome=REPRODUCED)}
+  when you triggered the failure.
+- {_example(status="done", outcome=NOT_REPRODUCED)}
+  when you could not. This is an honest answer, not a failure.
+- {_example(status="blocked", note="<what blocks you>")}
+  when you cannot try at all (missing access, a contradiction no answer can
+  resolve), then stop."""
+
+
 @dataclass(frozen=True)
 class Reproduction:
     """A reproduce report as the dispatcher reads it: `reason` says what is wrong
