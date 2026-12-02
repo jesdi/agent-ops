@@ -290,6 +290,22 @@ def test_an_issue_that_came_back_keeps_its_backlog_entry(world):
     assert world.store().backlog_added(ORG, "4501") == added
 
 
+def test_an_issue_that_came_back_is_put_back_in_the_backlog(world):
+    # The next run's selection saw it archived and dropped its entry; it
+    # escalated before recovery found its attempt.
+    restore = fail_next_read_after(world, "archive")
+    assert world.apply(verdict("ignore")).pending
+    restore()
+    world.store().drop_backlog(ORG, "4501")
+    world.sentry.issues["4501"].update(
+        status="unresolved", substatus="escalating",
+        inbox={"reason": 3, "date_added": "2026-11-29T04:00:00Z"})
+
+    assert world.resume().skipped
+    assert world.store().record(ORG, "4501").pending is None
+    assert world.store().backlog_added(ORG, "4501") == NOW - timedelta(days=1)
+
+
 def test_a_second_escalation_is_told_from_the_first_by_its_inbox_date(world):
     def escalate(date):
         world.sentry.issues["4501"].update(

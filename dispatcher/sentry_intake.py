@@ -319,12 +319,9 @@ def _candidates(reader, org: str, slug: str, backlog: dict) -> dict[str, dict]:
 def _wait_in_backlog(intake: _Intake, org: str, slug: str, issue_id: str,
                      issue: dict) -> None:
     """Save it while Sentry still says when it entered the inbox."""
-    inbox = issue.get("inbox")
-    if inbox:
-        added = inbox.get("date_added")
-        intake.store.add_backlog(
-            org, slug, issue_id,
-            datetime.fromisoformat(added) if added else intake.edges.now())
+    if issue.get("inbox"):
+        intake.store.add_backlog(org, slug, issue_id,
+                                 sentry_apply.entered_review(issue) or intake.edges.now())
 
 
 def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:

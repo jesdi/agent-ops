@@ -44,11 +44,11 @@ class Remapped(Exception):
 
 class Superseded(Exception):
     """The issue changed since its verdict, which no longer applies to it.
-    `keep_backlog`: it is still waiting to be judged again."""
+    `back_since`: it waits to be judged again, for review since then."""
 
-    def __init__(self, why: str, keep_backlog: bool = False):
+    def __init__(self, why: str, back_since: datetime | None = None):
         super().__init__(why)
-        self.keep_backlog = keep_backlog
+        self.back_since = back_since
 
 
 @dataclass(frozen=True)
@@ -161,12 +161,14 @@ class _Job:
     def save(self) -> None:
         self.store.save(self.run.org, self.issue_id, self.record)
 
-    def close(self, keep_backlog: bool = False) -> None:
+    def close(self, back_since: datetime | None = None) -> None:
         """End the attempt, if there is one; `filed` stays. The backlog entry
-        goes too, unless the issue still waits to be judged again. It goes
-        first: a crash in between leaves the attempt to finish, not an
-        eligible issue whose next attempt would post again."""
-        if not keep_backlog:
+        goes too, or, for an issue waiting to be judged again, is saved with
+        `back_since`. It changes first: a crash in between leaves the attempt
+        to finish, not an eligible issue whose next attempt would post again."""
+        if back_since:
+            self.store.add_backlog(self.run.org, self.run.project, self.issue_id, back_since)
+        else:
             self.store.drop_backlog(self.run.org, self.issue_id)
         if self.record.pending:
             self.record.pending = None
@@ -186,6 +188,12 @@ class _Job:
 
 def _url(repo: str, number: int | None) -> str:
     return f"https://github.com/{repo}/issues/{number}"
+
+
+def entered_review(issue: dict) -> datetime | None:
+    """When the issue entered Sentry's inbox, if it is there and Sentry says."""
+    added = (issue.get("inbox") or {}).get("date_added")
+    return datetime.fromisoformat(added) if added else None
 
 
 def _review_entry(issue: dict) -> list:
@@ -209,14 +217,22 @@ def _is_archived(issue: dict) -> bool:
         "ignored", "archived_until_escalating")
 
 
+def _back_since(job: _Job, issue: dict) -> datetime:
+    """When an issue that came back entered review. Sentry clears for_review
+    after about 7 days, so the backlog keeps it in line, and selection may
+    have dropped its entry while it was archived."""
+    return (entered_review(issue) or job.store.backlog_added(job.run.org, job.issue_id)
+            or job.run.now)
+
+
 def _read_current(job: _Job) -> dict:
     """The issue, while the verdict still applies to it. Read before a write
     that would hide what Sentry or a person did since. An archive that landed
     and was undone looks like one that never landed, except for `_came_back`."""
     issue = job.read()
     if _came_back(job.pending, issue):
-        # Sentry clears for_review after about 7 days: the backlog keeps it in line.
-        raise Superseded("it came back for review after its verdict", keep_backlog=True)
+        raise Superseded("it came back for review after its verdict",
+                         back_since=_back_since(job, issue))
     if (job.pending.verdict == "ignore" and issue.get("status") != "unresolved"
             and not _is_archived(issue)):
         raise Superseded("no longer unresolved")
@@ -434,7 +450,7 @@ def _complete(job: _Job, report: Report) -> None:
     except Superseded as e:
         if job.pending.outcome:   # its GitHub step still happened
             _account(job, report)
-        _skip(job, f"{short}: {e}", report, keep_backlog=e.keep_backlog)
+        _skip(job, f"{short}: {e}", report, back_since=e.back_since)
     except Exception as e:  # one issue never stops the others
         log.warning("sentry %s/%s left pending", job.run.org, job.issue_id, exc_info=True)
         report.pending.append(f"{short}: {why(e)}")
@@ -444,11 +460,11 @@ def _complete(job: _Job, report: Report) -> None:
         job.close()
 
 
-def _skip(job: _Job, line: str, report: Report, keep_backlog: bool = False) -> None:
+def _skip(job: _Job, line: str, report: Report, back_since: datetime | None = None) -> None:
     """End the attempt, if any. An issue for review is listed, and so judged,
-    again; one that came back keeps its backlog entry too, so it still is
+    again; one that came back is kept in the backlog too, so it still is
     once it ages out of the inbox."""
-    job.close(keep_backlog)
+    job.close(back_since)
     report.skipped.append(line)
 
 
