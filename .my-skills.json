@@ -66,8 +66,8 @@
       ]
     },
     "pr-exam": {
-      "version": "0.1.1",
-      "package": "0.0.104"
+      "version": "0.1.2",
+      "package": "0.0.105"
     }
   },
   "agents": [
