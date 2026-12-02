@@ -45,10 +45,16 @@ def load(state_dir: str | Path, task: TaskState) -> dict | None:
         record = json.loads(_path(state_dir, task).read_text())
     except (OSError, ValueError):
         return None
-    ok = (isinstance(record, dict) and task.attempt and record.get("attempt") == task.attempt
-          and record.get("outcome") in OUTCOMES and isinstance(record.get("comment"), str)
-          and isinstance(record.get("done"), list))
-    return record if ok else None
+    return record if _of_attempt(record, task) and _well_formed(record) else None
+
+
+def _of_attempt(record, task: TaskState) -> bool:
+    return isinstance(record, dict) and bool(task.attempt) and record.get("attempt") == task.attempt
+
+
+def _well_formed(record: dict) -> bool:
+    return (record.get("outcome") in OUTCOMES and isinstance(record.get("comment"), str)
+            and isinstance(record.get("done"), list))
 
 
 def discard(state_dir: str | Path, task: TaskState) -> None:
@@ -84,16 +90,21 @@ def check(task: TaskState, signal: StageSignal) -> Reproduction:
     if signal.outcome not in OUTCOMES:
         return _bad(f'stage.json "outcome" is {signal.outcome!r}; '
                     f'it must be "reproduced" or "not-reproduced"')
-    raw = read_worktree_file(task.worktree, ".agent", COMMENT_FILE, MAX_COMMENT_BYTES)
-    try:
-        comment = raw.decode() if raw is not None else ""
-    except UnicodeDecodeError:
-        comment = ""
+    comment = _comment(task)
     if not comment.strip():
         return _bad(f".agent/{COMMENT_FILE} must be a regular, non-empty UTF-8 file of at "
                     f"most {MAX_COMMENT_BYTES} bytes; it is missing, empty, too large or "
                     f"not a regular file")
     return Reproduction(True, outcome=signal.outcome, comment=comment)
+
+
+def _comment(task: TaskState) -> str:
+    """The worktree's comment file as text; empty when missing or not UTF-8."""
+    raw = read_worktree_file(task.worktree, ".agent", COMMENT_FILE, MAX_COMMENT_BYTES)
+    try:
+        return raw.decode() if raw is not None else ""
+    except UnicodeDecodeError:
+        return ""
 
 
 def save_outcome(state_dir: str | Path, task: TaskState, found: Reproduction) -> None:
@@ -113,26 +124,29 @@ def publish(github, state_dir: str | Path, repository, task: TaskState) -> TaskS
     task with its labels as published. The opposite label goes first, so the
     two are never both on the issue."""
     record = load(state_dir, task)
+    for step, publish_step in (("comment", _post_comment), ("label", _put_label)):
+        if step not in record["done"]:
+            publish_step(github, repository, task, record)
+            record["done"].append(step)
+            _save(state_dir, task, record)
+    return replace(task, labels=(*(x for x in task.labels if x not in OUTCOMES),
+                                 record["outcome"]))
+
+
+def _post_comment(github, repository, task: TaskState, record: dict) -> None:
+    """Posted unless a comment of this attempt is already on the issue."""
+    if github.find_comment(repository, task.issue, marker(task)) is None:
+        github.comment(repository, task.issue, f"{record['comment'].rstrip()}\n\n{marker(task)}")
+
+
+def _put_label(github, repository, task: TaskState, record: dict) -> None:
+    """Both writes repeat until the step is recorded, so a failure or death before,
+    between or after them is redone; the issue's current labels say whether the
+    add already happened, so it is never made twice."""
     outcome = record["outcome"]
-
-    def finish(step: str) -> None:
-        record["done"].append(step)
-        _save(state_dir, task, record)
-
-    if "comment" not in record["done"]:
-        if github.find_comment(repository, task.issue, marker(task)) is None:
-            github.comment(repository, task.issue, f"{record['comment'].rstrip()}\n\n{marker(task)}")
-        finish("comment")
-    others = [o for o in OUTCOMES if o != outcome]
-    if "label" not in record["done"]:
-        # Both writes repeat until the step is recorded, so a failure or death before,
-        # between or after them is redone; the issue's current labels say whether the
-        # add already happened, so it is never made twice.
-        for other in others:
+    for other in OUTCOMES:
+        if other != outcome:
             github.remove_label(repository, task.issue, other)
-        issue = github.repo_issue(repository.repo, task.issue)
-        if issue is None or outcome not in issue["labels"]:
-            github.add_label(repository, task.issue, outcome)
-        finish("label")
-    labels = tuple(x for x in task.labels if x not in others and x != outcome)
-    return replace(task, labels=(*labels, outcome))
+    issue = github.repo_issue(repository.repo, task.issue)
+    if issue is None or outcome not in issue["labels"]:
+        github.add_label(repository, task.issue, outcome)

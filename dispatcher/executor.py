@@ -132,20 +132,29 @@ def _apply(turn: _Turn, task: TaskState, event: Event) -> Transition | Ignore | 
         log.debug("#%s %s: %s", task.issue, event.type.value, outcome.reason)
         return outcome
     turn.event = event
-    if _launches(outcome) and not _token_later(outcome) and not _token(turn, task, outcome.stage):
-        return outcome
+    if not _token_waits(turn, task, outcome):
+        _execute_transition(turn, task, outcome)
+    return outcome
+
+
+def _token_waits(turn: _Turn, task: TaskState, t: Transition) -> bool:
+    """A launch whose token must be minted first, and cannot be yet."""
+    return _launches(t) and not _token_later(t) and not _token(turn, task, t.stage)
+
+
+def _execute_transition(turn: _Turn, task: TaskState, t: Transition) -> None:
+    """Execute `t`, then consume the execution choice a launch used."""
     try:
-        _execute(turn, task, outcome)
+        _execute(turn, task, t)
     except _TokenWaits:
-        return outcome
+        return
     except ResetError as exc:   # the outcome is saved and published: the operator decides
         _park_for_input(turn.cfg, turn.deps, turn.repository, task, Status(
             Kind.PARKED_HUMAN, reason=HumanReason.OPERATOR,
             note=f"the worktree could not be reset for spec: {exc}"))
-        return outcome
+        return
     if turn.launched:
         _consume_execution_choice(turn.cfg, task.repository, task.issue)
-    return outcome
 
 
 def _rejected(turn: _Turn, task: TaskState, event: Event, reason: str) -> None:

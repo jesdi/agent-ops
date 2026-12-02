@@ -97,9 +97,14 @@ def unlink_symlinked_agent(wt: str | Path) -> None:
         return
     root, target = Path(wt).resolve(), agent.resolve()
     agent.unlink()
-    inside = target != root and target.is_relative_to(root)
-    if inside and target.is_dir() and ".git" not in target.relative_to(root).parts:
+    if _own_dir(root, target):
         target.rename(agent)
+
+
+def _own_dir(root: Path, target: Path) -> bool:
+    """A directory inside the worktree `root`, never `root` itself nor under `.git`."""
+    return (target != root and target.is_relative_to(root) and target.is_dir()
+            and ".git" not in target.relative_to(root).parts)
 
 
 def remove_worktree_file(root: str | Path, subdir: str, name: str) -> None:
@@ -570,31 +575,54 @@ def _quiet_git(wt: str, env: dict | None, *args: str, cwd: str | None = None) ->
     cwd = cwd or wt
     # Only the repository's own config can have been written by the session; read
     # where the command runs, and in the worktree, whose own config also applies.
-    keys: set[str] = set()
-    raw: set[str] = set()   # the keys as written: a filter's name is case-sensitive
-    for where in {wt, cwd}:
-        probe = subprocess.run(["git", "config", "-z", "--show-scope", "--list"], cwd=where,
-                               capture_output=True, text=True, timeout=60, env=env)
-        if probe.returncode != 0:
-            raise ResetError(f"the repository config cannot be read: {probe.stderr.strip()[:200]}")
-        tokens = probe.stdout.split("\0")[:-1]   # scope NUL key LF value NUL, repeated
-        if len(tokens) % 2:
-            raise ResetError("the repository config could not be parsed")
-        for scope, entry in zip(tokens[::2], tokens[1::2]):
-            if scope in ("local", "worktree"):
-                raw.add(entry.split("\n", 1)[0])
-                keys.add(entry.split("\n", 1)[0].lower())
-    unsafe = sorted(k for k in keys if _UNSAFE_KEYS.match(k))
+    raw = set().union(*(_local_keys(where, env) for where in {wt, cwd}))
+    _refuse_unsafe(raw)
+    drivers = _filter_drivers(raw)
+    off = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+           "-c", "protocol.ext.allow=never",
+           *(arg for d in drivers for arg in (
+               "-c", f"filter.{d}.smudge=", "-c", f"filter.{d}.clean=",
+               "-c", f"filter.{d}.process=", "-c", f"filter.{d}.required=false"))]
+    return _run_git(off, args, cwd, env)
+
+
+def _local_keys(where: str, env: dict | None) -> set[str]:
+    """The keys the repository's own config (local and worktree scope) sets where
+    git runs in `where`, as written: a filter's name is case-sensitive."""
+    probe = subprocess.run(["git", "config", "-z", "--show-scope", "--list"], cwd=where,
+                           capture_output=True, text=True, timeout=60, env=env)
+    if probe.returncode != 0:
+        raise ResetError(f"the repository config cannot be read: {probe.stderr.strip()[:200]}")
+    return _scoped_keys(probe.stdout)
+
+
+def _scoped_keys(listing: str) -> set[str]:
+    tokens = listing.split("\0")[:-1]   # scope NUL key LF value NUL, repeated
+    if len(tokens) % 2:
+        raise ResetError("the repository config could not be parsed")
+    return {entry.split("\n", 1)[0] for scope, entry in zip(tokens[::2], tokens[1::2])
+            if scope in ("local", "worktree")}
+
+
+def _refuse_unsafe(raw: set[str]) -> None:
+    unsafe = sorted({k.lower() for k in raw if _UNSAFE_KEYS.match(k.lower())})
     if unsafe:
         raise ResetError(f"the repository config sets {', '.join(unsafe)}; refusing to run git")
-    drivers = {k.split(".", 1)[1].rsplit(".", 1)[0] for k in raw if k.lower().startswith("filter.")}
+
+
+def _filter_drivers(raw: set[str]) -> list[str]:
+    drivers = sorted({k.split(".", 1)[1].rsplit(".", 1)[0] for k in raw
+                      if k.lower().startswith("filter.")})
+    _refuse_filter_names(drivers)
+    return drivers
+
+
+def _refuse_filter_names(drivers: list[str]) -> None:
     if any("=" in d for d in drivers):
         raise ResetError("a filter name in the repository config cannot be overridden; refusing to run git")
-    off = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-           "-c", "protocol.ext.allow=never"]
-    for d in sorted(drivers):
-        off += ["-c", f"filter.{d}.smudge=", "-c", f"filter.{d}.clean=",
-                "-c", f"filter.{d}.process=", "-c", f"filter.{d}.required=false"]
+
+
+def _run_git(off: list[str], args: tuple[str, ...], cwd: str, env: dict | None) -> str:
     try:
         done = subprocess.run(["git", *off, *args], cwd=cwd, capture_output=True, text=True,
                               timeout=300, env=env)

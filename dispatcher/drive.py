@@ -20,7 +20,7 @@ from dispatcher.classify import (BackgroundView, Observation, Reads, artifact_pa
 from dispatcher.config import Config, Repository, policy_for
 from dispatcher.deps import Admit, Deps
 from dispatcher.executor import _Turn, _apply, _look
-from dispatcher.launch_choice import _choose_launch, _execution_override_for, entry_stage
+from dispatcher.launch_choice import Launch, _choose_launch, _execution_override_for, entry_stage
 from dispatcher.lifecycle import Event, EventType, Ranked, Stranded, Woken
 from dispatcher.models import ModelPolicy, Order, track_gone
 from dispatcher.stage_launch import _grace_elapsed, _park_for_login, _signal_of, _url
@@ -273,24 +273,37 @@ def _launch_due(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Event | No
     not launched again."""
     stage = _wake_stage(task)
     finish = _reproduce_finish(turn, task, stage)
-    if finish is None and _outcome_published(task):
-        return _wake_room(turn, task, None)     # parks: nothing launches
-    if finish is not None and finish.outcome != reproduction.REPRODUCED:
+    if _finish_parks(task, finish):
         return _wake_room(turn, task, finish)   # parks: nothing launches
     if finish is not None:
         stage = Stage.SPEC
-    why = "" if stage is Stage.REPRODUCE else track_gone(policy, task.track)
-    launch = None
-    if not why:
-        launch, _bypass, why = _choose_launch(turn.cfg, turn.repository, task, stage,
-                                              turn.admit, turn.order,
-                                              _wake_override(turn, task, stage))
+    launch, why = _due_launch(turn, task, stage, policy)
     if why:
         return Event(EventType.TRACK_UNCONFIGURED, Stranded(config_note(why), login=""))
     if launch is None:
         return None
     turn.launches[stage] = launch
     return _wake_room(turn, task, finish)
+
+
+def _finish_parks(task: TaskState, finish: reproduction.Reproduction | None) -> bool:
+    """A reproduce task parks on a `not-reproduced` outcome to finish, or on an
+    outcome a run already published."""
+    if finish is None:
+        return _outcome_published(task)
+    return finish.outcome != reproduction.REPRODUCED
+
+
+def _due_launch(turn: _Turn, task: TaskState, stage: Stage,
+                policy: ModelPolicy) -> tuple[Launch | None, str]:
+    """The launch of `stage` the wake may start, else why the config strands it."""
+    why = "" if stage is Stage.REPRODUCE else track_gone(policy, task.track)
+    if why:
+        return None, why
+    launch, _bypass, why = _choose_launch(turn.cfg, turn.repository, task, stage,
+                                          turn.admit, turn.order,
+                                          _wake_override(turn, task, stage))
+    return launch, why
 
 
 def _reproduce_finish(turn: _Turn, task: TaskState,
@@ -387,11 +400,16 @@ def _stamp_and_read(turn: _Turn, task: TaskState) -> Reads:
     if task.stage is Stage.REPRODUCE and signal.status == "done":
         return Reads(reproduction=reproduction.read(turn.cfg.state_dir, task, signal))
     reader, arms = entry
+    if arms:
+        _stamp(turn, task, signal)
+    return reader(task, signal)
+
+
+def _stamp(turn: _Turn, task: TaskState, signal: StageSignal) -> None:
     # An answers park without a page arms no request: nothing to stamp.
-    if arms and signal.artifact and not turn.dry_run:
+    if signal.artifact and not turn.dry_run:
         stamp_console_link(task.worktree, signal.artifact, turn.cfg.console_url,
                            task.repository, task.issue)
-    return reader(task, signal)
 
 
 def _ready_reads(task: TaskState, signal: StageSignal) -> Reads:
