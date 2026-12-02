@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
-import { api, type ExamState } from '../lib/api'
+import { useState } from 'react'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
+import { api, isStatus, type ExamState, type ExamView } from '../lib/api'
 import { queryKeys } from './queryKeys'
 import { useLiveConnected } from './useLiveUpdates'
 
@@ -150,12 +151,26 @@ const EXAM_POLL_MS = 3000
 /** The states the host leaves by itself. */
 const EXAM_WORKING: ExamState[] = ['generating', 'grading']
 
-/** The exam is not announced by live events: poll while the host works on it, until it is gone. */
+/** Whether a read of this visit has succeeded, and none since has said the exam is gone (404). Until then, `data` can be
+ *  an earlier visit's view. */
+function useLoaded(exam: UseQueryResult<ExamView>) {
+  const [loaded, setLoaded] = useState(false)
+  // idle: an earlier visit's submission can still set the data while this visit's first read runs
+  const read = exam.isFetchedAfterMount && exam.isSuccess && exam.fetchStatus === 'idle'
+  if (loaded ? isStatus(exam.error, 404) : read) setLoaded(!loaded)
+  return loaded
+}
+
+/** The exam is not announced by live events: poll while the host works on it, until it is gone.
+ *  A visit is one mount for one exam. It always starts its own read, even while an earlier visit's view is fresh, and
+ *  taking the signal cancels the read when the visit ends, so the next one can't share it. */
 export function useExam(owner: string, name: string, pr: string) {
-  return useQuery({
+  const exam = useQuery({
     queryKey: queryKeys.exam(owner, name, pr),
-    queryFn: () => api.exam(owner, name, pr),
+    queryFn: ({ signal }) => api.exam(owner, name, pr, signal),
+    refetchOnMount: 'always',
     retry: false,
     refetchInterval: ({ state }) => (state.data && !state.error && EXAM_WORKING.includes(state.data.state) ? EXAM_POLL_MS : false),
   })
+  return { exam, loaded: useLoaded(exam) }
 }

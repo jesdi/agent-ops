@@ -3,7 +3,9 @@
 /* The one token system. Utilities: bg-surface, bg-surface-raised, text-ink,
    text-ink-muted, border-border, bg-surface-attention (Needs you zone), and
    {bg,text,border}-{running,waiting,failed,parked}-{bg,fg}.
-   Status hues mean state and nothing else: running, waiting on you, failed, parked. */
+   Status hues mean state and nothing else: running, waiting on you, failed, parked.
+   Diff lines and exam marks have their own: {bg,text}-diff-{add,del}-{bg,fg} and
+   {bg,text}-mark-{full,partial,none}-{bg,fg}. */
 @theme {
   /* Tokens only: Tailwind's default palette is deleted, so a raw class such
      as bg-blue-500 generates nothing. */
@@ -27,6 +29,18 @@
   --color-failed-fg: #991b1b;
   --color-parked-bg: #ede9fe;
   --color-parked-fg: #5b21b6;
+
+  --color-mark-full-bg: #dcf2ec;
+  --color-mark-full-fg: #115e4c;
+  --color-mark-partial-bg: #fbeccb;
+  --color-mark-partial-fg: #7c4a03;
+  --color-mark-none-bg: #fbe3e7;
+  --color-mark-none-fg: #942339;
+
+  --color-diff-add-bg: #e3f5ea;
+  --color-diff-add-fg: #14532d;
+  --color-diff-del-bg: #fce9eb;
+  --color-diff-del-fg: #841f31;
 
   /* Modal scrim over the page. */
   --color-scrim: rgb(15 23 42 / 0.3);
@@ -65,6 +79,18 @@
     --color-failed-fg: #fca5a5;
     --color-parked-bg: #291f45;
     --color-parked-fg: #c4b5fd;
+
+    --color-mark-full-bg: #12322b;
+    --color-mark-full-fg: #7fe0c4;
+    --color-mark-partial-bg: #35290f;
+    --color-mark-partial-fg: #f0c766;
+    --color-mark-none-bg: #3a1a23;
+    --color-mark-none-fg: #f8abb9;
+
+    --color-diff-add-bg: #12291d;
+    --color-diff-add-fg: #a7ecc1;
+    --color-diff-del-bg: #34191e;
+    --color-diff-del-fg: #f9bac2;
 
     --color-scrim: rgb(0 0 0 / 0.6);
 
@@ -196,5 +222,52 @@
     padding: 0;
     background: none;
     box-shadow: none;
+  }
+}
+
+/* The exam page: what gets focus stops clear of its bar, also with the question
+   list open. `--bar` is a margin on each element, not scroll padding on the
+   root: the bar is sticky, so focus on one of its own buttons would scroll the
+   page each time. Those have no margin. The chat sheet hides the bar, and a
+   text box scrolls only to its caret, without its margin, so there it is
+   padding. */
+@layer components {
+  /* The width of the chat drawer, and the heights of the chat sheet and the
+     bar's question list. The drawer is outside `.exam-page`, and the app's nav
+     and the root make room for it. */
+  :root:has(.exam-page) {
+    --exam-drawer: 24rem;
+    --exam-sheet: 70vh;
+  }
+  .exam-page {
+    --exam-list: 45dvh;
+  }
+  .exam-page * {
+    scroll-margin-bottom: var(--bar, 0px);
+  }
+  @container (width < 60rem) {
+    .exam-page > div {
+      --bar: calc(5rem + env(safe-area-inset-bottom));
+    }
+    .exam-page > div:has([data-listed="true"]) {
+      --bar: calc(var(--exam-list) + 6rem + env(safe-area-inset-bottom));
+    }
+  }
+  .exam-page .exam-dock {
+    --bar: 0px;
+  }
+  /* The drawer takes its width from the app's nav too. */
+  @media (width >= 48rem) {
+    nav:has(~ * > .exam-page[data-chat-open="true"]) {
+      margin-right: var(--exam-drawer);
+    }
+  }
+  @media (width < 48rem) {
+    :root:has(.exam-page[data-chat-open="true"]) {
+      scroll-padding-bottom: var(--exam-sheet);
+    }
+    .exam-page[data-chat-open="true"] * {
+      scroll-margin-bottom: 1rem;
+    }
   }
 }

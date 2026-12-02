@@ -80,6 +80,10 @@ export class ApiError extends Error {
   }
 }
 
+export function isStatus(error: unknown, status: number) {
+  return error instanceof ApiError && error.status === status
+}
+
 /**
  * FastAPI's `detail` is a string for HTTPException but an ARRAY of
  * validation-error objects for 422. `ApiError.detail` is rendered directly as
@@ -170,7 +174,7 @@ export const api = {
   setServiceSchedule: ({ job, body }: { job: string; body: object }) =>
     put<object>(`/services/${encodeURIComponent(job)}/schedule`, body),
   retryService: (job: string) => post<object>(`/services/${encodeURIComponent(job)}/retry`, {}),
-  exam: (owner: string, name: string, pr: string) => request<ExamView>(examPath(owner, name, pr)),
+  exam: (owner: string, name: string, pr: string, signal: AbortSignal) => request<ExamView>(examPath(owner, name, pr), { signal }),
   answerExam: (owner: string, name: string, pr: string, body: { attempt: number; head_sha: string; answers: Record<string, number | string> }) =>
     post<ExamView>(`${examPath(owner, name, pr)}/answers`, body),
   startTurn: (owner: string, name: string, pr: string, body: TurnBody) =>

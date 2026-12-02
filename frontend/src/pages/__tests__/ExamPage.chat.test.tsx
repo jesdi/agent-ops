@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { Route, Routes } from 'react-router'
@@ -83,10 +83,10 @@ describe('exam page general chat', () => {
     renderExam()
     await screen.findByText(q5.prompt)
     const page = screen.getByRole('main').parentElement!
-    expect(page).not.toHaveClass('md:pr-96')
+    expect(page).not.toHaveClass('md:pr-(--exam-drawer)')
     await userEvent.click(screen.getByRole('button', { name: /^chat$/i }))
-    expect(drawer()).toHaveClass('fixed', 'inset-x-0', 'bottom-0', 'md:inset-y-0', 'md:left-auto', 'md:w-96')
-    expect(page).toHaveClass('md:pr-96')   // on a wide screen the page gives the open drawer its width
+    expect(drawer()).toHaveClass('fixed', 'inset-x-0', 'bottom-0', 'md:inset-y-0', 'md:left-auto', 'md:w-(--exam-drawer)')
+    expect(page).toHaveClass('md:pr-(--exam-drawer)')   // on a wide screen the page gives the open drawer its width
   })
 
   it('keeps a message that was refused, to send again', async () => {
@@ -99,6 +99,94 @@ describe('exam page general chat', () => {
     await userEvent.click(within(questionOf(q5.prompt)).getByRole('button', { name: /^send$/i }))
     expect(await within(questionOf(q5.prompt)).findByText('unavailable: usage limit')).toBeInTheDocument()
     expect(within(questionOf(q5.prompt)).getByRole('textbox', { name: /message/i })).toHaveValue('why?')
+  })
+})
+
+describe('general chat focus', () => {
+  const chatButton = () => screen.getByRole('button', { name: 'Chat' })   // fails if there is more than one
+  const close = () => within(drawer()).getByRole('button', { name: 'Close' })
+  const isOpen = () => screen.queryByRole('complementary', { name: 'General chat' }) !== null
+  /** An error page whose only chat takes no more messages. */
+  const readOnly = { ...open, state: 'error', detail: 'generation failed', exam: null, attempts: [keptAttempt(1, [k5], null, { chat: false, general: [general] })] }
+  const box = () => within(drawer()).getByRole('textbox', { name: 'Message to the general chat' })
+
+  it.each<[string, JsonBodyType, () => HTMLElement]>([
+    ['its message box', open, box],
+    ['Close when it is read-only, on the error page', readOnly, close],
+  ])('moves from its button to %s, and back with Escape or Close', async (_, view, first) => {
+    serve(view)
+    renderExam()
+    const button = await screen.findByRole('button', { name: 'Chat' })
+    const leave = [() => userEvent.keyboard('{Escape}'), () => userEvent.click(close())]
+    for (const press of leave) {
+      await userEvent.click(button)
+      expect(first()).toHaveFocus()
+      expect(button).toHaveAttribute('aria-expanded', 'true')
+      await press()
+      expect(isOpen()).toBe(false)
+      expect(chatButton()).toBe(button)
+      expect(button).toHaveFocus()
+    }
+    expect(screen.queryByRole('navigation', { name: 'Questions' }) !== null).toBe(view === open)
+  })
+
+  it('moves to the first message box when there is more than one', async () => {
+    serve({ ...open, attempt: 2, attempts: [keptAttempt(1, [k1], { passed: false, score: 0, max: 1, questions: [] })] })
+    renderExam()
+    await userEvent.click(await screen.findByRole('button', { name: 'Chat' }))
+    expect(within(drawer()).getByRole('textbox', { name: 'Message to the general chat of attempt 1' })).toHaveFocus()
+  })
+
+  it('and the selection stay where they are when selected text opens it; Escape in it then goes to its button', async () => {
+    serve(open)
+    renderExam()
+    const answer = await screen.findByRole('textbox', { name: q5.prompt })
+    answer.focus()
+    select(screen.getByRole('heading', { level: 1 }).firstChild!)
+    expect(box()).toHaveValue('> Exam for\n\n')
+    expect(answer).toHaveFocus()
+    expect(document.getSelection()!.toString()).toBe('Exam for ')
+    await userEvent.keyboard('{Escape}')   // not in the chat
+    expect(isOpen()).toBe(true)
+    expect(answer).toHaveFocus()
+    box().focus()
+    await userEvent.keyboard('{Escape}')
+    expect(isOpen()).toBe(false)
+    expect(chatButton()).toHaveFocus()
+    await userEvent.click(chatButton())
+    expect(box()).toHaveValue('> Exam for\n\n')
+  })
+
+  it('stays in it when Escape cancels what an input method is composing', async () => {
+    serve(open)
+    renderExam()
+    await userEvent.click(await screen.findByRole('button', { name: 'Chat' }))
+    // Safari ends the composition first, so only the key code says that the key was for the input method
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(box(), { key: 'Escape', ...composing })
+      expect(isOpen()).toBe(true)
+      expect(box()).toHaveFocus()
+    }
+    await userEvent.keyboard('{Escape}')
+    expect(isOpen()).toBe(false)
+  })
+
+  it('stays on the same button when the exam closes', async () => {
+    let current: JsonBodyType = open
+    server.use(http.get(URL_PATH, () => HttpResponse.json(current)))
+    server.use(http.post(`${URL_PATH}/answers`, () => {
+      current = { ...open, state: 'grading', exam: null, attempts: [keptAttempt(1, [k1, k5], null)] }
+      return HttpResponse.json(current, { status: 202 })
+    }))
+    renderExam()
+    const button = await screen.findByRole('button', { name: 'Chat' })
+    await userEvent.click(screen.getByRole('radio', { name: 'the base SHA' }))
+    await userEvent.type(screen.getByRole('textbox', { name: q5.prompt }), 'It only grows.')
+    await userEvent.click(screen.getByRole('button', { name: 'Submit answers' }))
+    act(() => button.focus())
+    await screen.findByText('Grading your answers…')
+    expect(chatButton()).toBe(button)
+    expect(button).toHaveFocus()
   })
 })
 
@@ -151,7 +239,7 @@ describe('exam page threads of submitted attempts', () => {
     const bodies: unknown[] = []
     startTurns(bodies, 't1')
     renderExam()
-    await screen.findByText(q5.prompt)
+    await userEvent.click(await screen.findByRole('button', { name: /^Attempt 1 · Failed/ }))
     const failed = questionOf(q5.prompt)
     expect(within(failed).getByText('misses that the token only grows')).toBeInTheDocument()
     expect(within(failed).queryByRole('button', { name: /tip/i })).not.toBeInTheDocument()
