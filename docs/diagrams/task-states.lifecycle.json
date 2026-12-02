@@ -156,6 +156,23 @@
       ]
     },
     {
+      "id": "reproduce",
+      "type": "active",
+      "label": "Reproduce",
+      "sublabel": "Sentry bugs, read-only",
+      "tag": "session",
+      "sources": [
+        {
+          "path": "dispatcher/launch_choice.py",
+          "label": "entry_stage"
+        },
+        {
+          "path": "prompts/reproduce.md",
+          "label": "reproduce prompt"
+        }
+      ]
+    },
+    {
       "id": "address_review",
       "type": "active",
       "label": "Address Review",
@@ -347,6 +364,12 @@
       "from": "spec",
       "to": "canceled",
       "label": "cancel"
+    },
+    {
+      "id": "t-reproduce-spec",
+      "from": "reproduce",
+      "to": "spec",
+      "label": "outcome"
     }
   ],
   "cards": [
@@ -364,7 +387,7 @@
       "dot": "emerald",
       "title": "Transition conditions",
       "items": [
-        "Claim (queued, then spec in the same pass): capacity, max_open and usage admission allow it",
+        "Claim (queued, then spec, or reproduce for an unreproduced sentry-source bug, in the same pass): capacity, max_open and usage admission allow it",
         "Spec done: spec.md passes check_spec and the track is valid",
         "Ready: tickets checked, spec folder published; approved: operator approval only",
         "Gate skipped: gate-free track, nothing asked, 0 open questions",

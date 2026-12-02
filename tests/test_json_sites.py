@@ -60,6 +60,7 @@ TASK_JSON = """{
   "effort": null,
   "labels": [],
   "track": "",
+  "attempt": "",
   "base": "main",
   "implement_providers": [],
   "picks": {},

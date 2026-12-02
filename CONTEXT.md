@@ -162,9 +162,11 @@ The fixed 1800-second `containers.SETUP_TIMEOUT` shared by the setup container's
 60-second limit and preserves the original failure and partial setup log.
 
 **Stage**:
-One step of a task's lifecycle (spec → plan → implement → review → pr-open →
+One step of a task's lifecycle ([reproduce →] spec → plan → implement → review → pr-open →
 address-review), each executed by a fresh session whose
-only input is the previous stage's artifact. Spec: stage 1 of `to-openspec`
+only input is the previous stage's artifact. Reproduce: read-only, for a
+claimed `sentry-source` bug with no outcome label; read-only token, no code
+change (`models.reproduce`). Spec: stage 1 of `to-openspec`
 writes `proposal.md` and `spec.md`; no gate. Plan: checks that stage 1,
 runs stage 2 (`design.md`, tickets), then waits at the plan review gate
 unless the gate skip applies. Implement: one `implement-spec` session works

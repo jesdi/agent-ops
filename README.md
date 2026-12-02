@@ -106,7 +106,7 @@ flowchart LR
   launches a Claude Code session for it. Capacity is box-wide: work already in
   flight runs first, then each free unit goes to the repository with the fewest
   active tasks.
-- **Staged pipeline** — each task moves through **spec → plan → implement (one session works every ticket) → review**,
+- **Staged pipeline** — each task moves through **spec → plan → implement (one session works every ticket) → review** (a claimed bug filed from Sentry that is not yet labelled `reproduced` or `not-reproduced` starts in a read-only **reproduce** stage instead of spec),
   each stage a fresh session whose only input is the previous stage's committed
   artifact. The plan stage pauses at one human review gate, where you read
   the spec and the plan, before implementation spends real tokens on them. The dispatcher skips that gate
@@ -278,7 +278,7 @@ are never forceable).
 | `web/`          | FastAPI backend for the console (board, usage, terminal WS)  |
 | `frontend/`     | React SPA — board, task pages, queue, failures, history      |
 | `telegram/`     | Outbound notifications/digests and inbound reply handling    |
-| `prompts/`      | Stage prompts (spec, plan, implement, review, address-review) and the triage prompt   |
+| `prompts/`      | Stage prompts (reproduce, spec, plan, implement, review, address-review) and the triage prompt   |
 | `tests/`        | pytest suite                                                 |
 | `targets.example.yaml` | Template for the box-local `targets.yaml` (capacity, thresholds, model policy, projects) |
 
@@ -352,6 +352,17 @@ Deployments may set `AGENT_OPS_COMMAND_WRAPPER` to an executable path that
 prepares credentials and then executes its arguments. Without it, sessions call
 Podman directly. Use `AGENT_OPS_SESSION_IMAGE` to select your session image.
 Never put credentials in a targets file; supply them through your secret manager.
+
+### Reproduce stage
+
+A claimed issue labelled `sentry-source` with neither `reproduced` nor
+`not-reproduced` starts in the read-only `reproduce` stage instead of `spec`. Its
+session follows `diagnosing-bugs`, changes no product code and runs on a model
+from `models.reproduce`; every token it gets has read permissions only and its
+token directory holds no commit-signing key. The stage name is saved in the task
+file, so a release from before it cannot load such a task. Before a rollback,
+every task in `reproduce` must finish or be canceled. A task file written before
+this stage still loads (its `attempt` is empty).
 
 ### Migrating task files
 

@@ -59,12 +59,14 @@ def task_dir(state_dir, key: str) -> Path:
     return Path(state_dir) / TOKENS / key
 
 
-def issue(access: github_app.Access, state_dir, key: str, repo: str) -> str:
-    """Mint a token for `repo` with TASK_PERMISSIONS into the task's directory,
-    record its expiry, and return the directory. NoAccess when the App is
+def issue(access: github_app.Access, state_dir, key: str, repo: str, *,
+          read_only: bool = False) -> str:
+    """Mint a token for `repo` with TASK_PERMISSIONS (`read_only`: TRIAGE_PERMISSIONS,
+    and no signing key, one left by an earlier stage is removed) into the task's
+    directory, record its expiry, and return the directory. NoAccess when the App is
     unregistered or doesn't reach `repo`; AppError when it errored: a task
     never falls back to the host's credentials."""
-    token = access.grants([repo], TASK_PERMISSIONS)[repo.lower()]
+    token = access.grants([repo], TRIAGE_PERMISSIONS if read_only else TASK_PERMISSIONS)[repo.lower()]
     directory = task_dir(state_dir, key)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     write(directory, token)
@@ -72,8 +74,10 @@ def issue(access: github_app.Access, state_dir, key: str, repo: str) -> str:
     # /root/.config/gh/ALLOWED_SIGNERS, both inside this mount; re-copied at
     # each mint, so a rotated key lands within REFRESH.
     for name in (SIGNING_KEY, ALLOWED_SIGNERS):
-        source = Path.home() / ".config" / "gh" / name
-        if source.is_file():
+        source = Path(os.path.expanduser("~")) / ".config" / "gh" / name
+        if read_only:
+            (directory / name).unlink(missing_ok=True)
+        elif source.is_file():
             _atomic(directory / name, source.read_text())
     expiry = Path(state_dir) / EXPIRY / key
     expiry.parent.mkdir(parents=True, exist_ok=True)
@@ -102,9 +106,9 @@ def _prune_records(state_dir, holders: dict[str, str]) -> None:
             record.unlink(missing_ok=True)
 
 
-def sync(access: github_app.Access, state_dir, holders: dict[str, str],
+def sync(access: github_app.Access, state_dir, holders: dict[str, tuple[str, bool]],
          now: datetime) -> list[str]:
-    """Keep a token directory only for `holders` (task key -> its repository):
+    """Keep a token directory only for `holders` (task key -> its repository, read-only):
     any other directory goes with its expiry record, a crash's leftovers too.
     A holder's token with under REFRESH left is re-minted. Returns why each
     refresh that failed waits for the next pass; the current hosts.yml stays
@@ -118,7 +122,7 @@ def sync(access: github_app.Access, state_dir, holders: dict[str, str],
             shutil.rmtree(directory, ignore_errors=True)
         elif _due(state_dir, key, now):
             try:
-                issue(access, state_dir, key, holders[key])
+                issue(access, state_dir, key, holders[key][0], read_only=holders[key][1])
             except (github_app.AppError, github_app.NoAccess, OSError) as exc:
                 waits.append(f"{key}: {exc}")
     return waits

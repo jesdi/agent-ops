@@ -27,6 +27,7 @@ class Stage(str, Enum):
     """The pipeline position only: a task that fails, is canceled or is done
     keeps the stage it had (ADR 0014)."""
     QUEUED = "queued"
+    REPRODUCE = "reproduce"     # read-only: a claimed Sentry bug is reproduced before its spec
     SPEC = "spec"
     PLAN = "plan"
     IMPLEMENT = "implement"
@@ -125,6 +126,7 @@ class TaskState:
     effort: int | None = None            # board Effort at claim time
     labels: tuple[str, ...] = ()         # board labels at claim time
     track: str = ""                      # configured track name (spec/2026-09-14-model-tracks)
+    attempt: str = ""                    # id of this claim, new per claim; "" in a file written before it
     base: str = "main"                   # branch the task was made from; fixed at claim, older files load as main
     # providers that ran implement: first use first, no repeats
     implement_providers: list[str] = field(default_factory=list)
@@ -253,10 +255,10 @@ def launch_entries(t: TaskState, policy: ModelPolicy, order: Order,
     admitted entry, the status line names the first, the console offers all.
     `stage`: the runtime stage, for a launch the persisted state does not
     name yet (the stage that follows one just done); else next_stage."""
-    track = launch_track(t, policy)
-    if not track:
-        return ()
     stage = stage or next_stage(t)
+    track = launch_track(t, policy)
+    if not track and stage != Stage.REPRODUCE.value:   # reproduce reads no track
+        return ()
     return candidates(policy, track, stage,
                       review_avoid(t.implement_providers, stage), order=order)
 

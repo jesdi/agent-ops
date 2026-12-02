@@ -20,7 +20,7 @@ from dispatcher.classify import (BackgroundView, Observation, Reads, artifact_pa
 from dispatcher.config import Config, Repository, policy_for
 from dispatcher.deps import Admit, Deps
 from dispatcher.executor import _Turn, _apply, _look
-from dispatcher.launch_choice import _choose_launch, _execution_override_for
+from dispatcher.launch_choice import _choose_launch, _execution_override_for, entry_stage
 from dispatcher.lifecycle import Event, EventType, Stranded, Woken
 from dispatcher.models import ModelPolicy, Order, track_gone
 from dispatcher.stage_launch import _grace_elapsed, _park_for_login, _signal_of, _url
@@ -242,8 +242,8 @@ def _observed(turn: _Turn, task: TaskState) -> tuple[TaskState, Event | None]:
 def _launch_due(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Event | None:
     """A waking task: resume-admitted once its next launch (state.next_stage)
     is, nothing while it is denied, parked when the config strands it."""
-    why = track_gone(policy, task.track)
     stage = _wake_stage(task)
+    why = "" if stage is Stage.REPRODUCE else track_gone(policy, task.track)
     launch = None
     if not why:
         launch, _bypass, why = _choose_launch(turn.cfg, turn.repository, task, stage,
@@ -258,10 +258,10 @@ def _launch_due(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Event | No
 
 
 def _wake_stage(task: TaskState) -> Stage:
-    """The stage a wake launches: its next one, spec for a claim held back
-    before its first launch."""
+    """The stage a wake launches: its next one, the entry stage of its labels
+    for a claim held back before its first launch."""
     stage = Stage(next_stage(task))
-    return Stage.SPEC if stage is Stage.QUEUED else stage
+    return entry_stage(task.labels) if stage is Stage.QUEUED else stage
 
 
 def _wake_override(turn: _Turn, task: TaskState,
@@ -280,7 +280,8 @@ def _wake_room(turn: _Turn, task: TaskState) -> Event | None:
         _clear_wake_blocked(turn.cfg.state_dir, task.repository, task.issue)
     elif _wake_blocked_path(turn.cfg.state_dir, task.repository, task.issue).exists():
         return None
-    return Event(EventType.RESUME_ADMITTED, Woken(blocked=blocked))
+    return Event(EventType.RESUME_ADMITTED,
+                 Woken(blocked=blocked, reproduce=_wake_stage(task) is Stage.REPRODUCE))
 
 
 def _no_room(cfg: Config, task: TaskState) -> str:
@@ -312,7 +313,7 @@ def _observation(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Observati
         task=task, signal=turn.signal, alive=alive,
         waiting=has_waiting(cfg.state_dir, task.repository, task.issue),
         idle=idle, stall_after=stall_after, background=view, now=time.time(),
-        poke_cap=cfg.background_wait_seconds, gone=track_gone(policy, task.track),
+        poke_cap=cfg.background_wait_seconds, gone="" if task.stage is Stage.REPRODUCE else track_gone(policy, task.track),
         grace_elapsed=_grace_elapsed(cfg, task), caps=cfg.loop_caps,
         tracks=frozenset(policy.tracks),
         gate_free=frozenset(n for n, t in policy.tracks.items() if not t.plan_review),

@@ -10,6 +10,7 @@ from dispatcher.state import Stage
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 _TEMPLATE_FILES = {
+    Stage.REPRODUCE: "reproduce.md",
     Stage.SPEC: "spec.md",
     Stage.PLAN: "plan.md",
     Stage.IMPLEMENT: "implement.md",

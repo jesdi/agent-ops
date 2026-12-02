@@ -129,7 +129,7 @@ def _apply(turn: _Turn, task: TaskState, event: Event) -> Transition | Ignore | 
         log.debug("#%s %s: %s", task.issue, event.type.value, outcome.reason)
         return outcome
     turn.event = event
-    if _launches(outcome) and not _token(turn, task):
+    if _launches(outcome) and not _token(turn, task, outcome.stage):
         return outcome
     _execute(turn, task, outcome)
     if turn.launched:
@@ -233,10 +233,10 @@ def _launches(t: Transition) -> bool:
     return _launch_action(t) is not None
 
 
-def _token(turn: _Turn, task: TaskState) -> bool:
+def _token(turn: _Turn, task: TaskState, stage: Stage) -> bool:
     """The launch's token before anything changes: an App error leaves the
     turn for the next pass; an unreached repository parks the task."""
-    gh_config = _task_token(turn.cfg, turn.deps, turn.repository, task)
+    gh_config = _task_token(turn.cfg, turn.deps, turn.repository, task, stage)
     turn.gh_config = gh_config or ""
     return gh_config is not None
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Iterator
@@ -163,7 +164,7 @@ def _commit_claim(cfg: Config, deps: Deps, repository: Repository, cand: Candida
     task = TaskState(issue=cand.number, repository=repository.name,
                      stage=Stage.QUEUED, slot=slot, worktree=wt,
                      branch=f"agent/task-{cand.number}",
-                     title=cand.title, updated_at=_now(),
+                     title=cand.title, updated_at=_now(), attempt=uuid.uuid4().hex,
                      effort=cand.effort, labels=cand.labels, base=base,
                      track=track_from_labels(cand.labels, policy_for(cfg, repository)))
     save(cfg.state_dir, task)  # state exists BEFORE the irreversible claim, so a partial claim is recoverable
@@ -171,7 +172,7 @@ def _commit_claim(cfg: Config, deps: Deps, repository: Repository, cand: Candida
                           issue=cand.number, stage=Stage.QUEUED.value)
     try:
         deps.github.claim(repository, cand)  # irreversible board mutation — last
-        gh_config = _task_token(cfg, deps, repository, task)
+        gh_config = _task_token(cfg, deps, repository, task, launch.stage)
         if gh_config is None:
             return load(cfg.state_dir, repository.name, cand.number) or task
         task = _spawn_stage(cfg, deps, repository, task, launch, gh_config=gh_config)

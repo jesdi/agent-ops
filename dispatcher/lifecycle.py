@@ -156,6 +156,7 @@ class LaunchFailure:
 class Woken:
     """resume-admitted."""
     blocked: str              # why the launch cannot start now; "" when it can
+    reproduce: bool = False   # a claim held back before its first launch enters reproduce
 
 
 @dataclass(frozen=True)
@@ -468,9 +469,14 @@ def launch_blocked(f: Facts) -> bool:
     return bool(f.event.detail.blocked)
 
 
+def enters_reproduce(f: Facts) -> bool:
+    return f.event.detail.reproduce
+
+
 def next_stage(f: Facts) -> bool:
-    """Review waits to launch after implement."""
-    return f.status.cause is Cause.NEXT_STAGE
+    """Review waits to launch after implement; spec after reproduce launches
+    afresh like any respawn (`respawns`)."""
+    return f.status.cause is Cause.NEXT_STAGE and f.stage is Stage.REVIEW
 
 
 def respawns(f: Facts) -> bool:
@@ -1102,6 +1108,8 @@ TABLE: tuple[Row, ...] = _complete([
         derive=(_wake_blocked,)),
     Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, move=(Stage.PR_OPEN, Stage.ADDRESS_REVIEW),
         actions=(SpawnAddressReview(),)),
+    Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, guard=enters_reproduce,
+        move=(Stage.QUEUED, Stage.REPRODUCE), actions=(RespawnStage(Stage.REPRODUCE),)),
     Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, move=(Stage.QUEUED, Stage.SPEC),
         actions=(RespawnStage(Stage.SPEC),)),
     Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, guard=next_stage,
@@ -1215,7 +1223,7 @@ class Edge(NamedTuple):
     to: str
 
 
-PIPELINE = (Stage.QUEUED, Stage.SPEC, Stage.PLAN, Stage.IMPLEMENT, Stage.REVIEW,
+PIPELINE = (Stage.QUEUED, Stage.REPRODUCE, Stage.SPEC, Stage.PLAN, Stage.IMPLEMENT, Stage.REVIEW,
             Stage.PR_OPEN, Stage.ADDRESS_REVIEW)
 
 

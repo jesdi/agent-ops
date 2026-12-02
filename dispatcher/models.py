@@ -115,7 +115,7 @@ def stranded(policy: ModelPolicy, track: str, picks: Mapping[str, str], stage: s
     for each task's next launch (state.next_stage), which is stricter: it
     cannot see a stage signal that moves the task on, nor a model override
     that replaces the pick, and a refused save is the safe mistake."""
-    gone = track_gone(policy, track)
+    gone = "" if stage == "reproduce" else track_gone(policy, track)   # reproduce reads no track
     if gone:
         return gone
     provider = pick_provider(picks, stage)

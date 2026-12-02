@@ -64,6 +64,7 @@ _PARK_COLUMN = {PARK_HUMAN: "parked", PARK_CI: "awaiting-ci",
                 PARK_REVIEW: "needs-review"}
 _STAGE_COLUMN = {
     Stage.QUEUED.value: "queued",
+    Stage.REPRODUCE.value: "in-progress",
     Stage.SPEC.value: "in-progress",
     Stage.PLAN.value: "in-progress",
     Stage.IMPLEMENT.value: "in-progress",
