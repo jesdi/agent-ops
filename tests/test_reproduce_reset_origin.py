@@ -46,6 +46,10 @@ REFUSED = [
     "ssh://git@github.com/evil/portfolio_eval.git",
     "git@github.com:evil/portfolio_eval.git",
     "file",                     # file:///<tmp>/github.com/<repo>
+    f"https://g\u0131thub.com/{REPO}.git",                 # dotless i
+    "https://github.com/je\u017fdi/portfolio_eval.git",    # long s
+    "https://github.com/jesdi/portfol\u0131o_eval.git",    # dotless i in the name
+    "https://github.com/jesdi/portfolio_eval.git".replace("j", "\uff4a"),   # full-width j
 ]
 
 

@@ -611,25 +611,33 @@ def _entries(listing: str) -> list[tuple[str, str, str]]:
 def _refuse_foreign_origin(repository: Repository, wt: str, env: dict | None) -> None:
     """Refuse a clone whose `origin` is not the repository's own GitHub URL, which a
     session that wrote the clone's config could point at a repository it controls."""
-    entries = _entries(_quiet_git(wt, env, "config", "-z", "--show-scope", "--list",
-                                  cwd=repository.clone_path))
-    if any(scope in ("local", "worktree") and key == "remote.origin.mirror"
-           for scope, key, _ in entries):
+    listing = _quiet_git(wt, env, "config", "-z", "--show-scope", "--list",
+                         cwd=repository.clone_path)
+    if "remote.origin.mirror" in _scoped_keys(listing):
         raise ResetError("the repository config sets remote.origin.mirror; refusing to fetch")
+    url = _origin_url(_entries(listing))
+    if not _is_github_url_of(url, repository.repo):
+        raise ResetError(f"origin is {url[:200]!r}, not {repository.repo}; refusing to fetch")
+
+
+def _origin_url(entries: list[tuple[str, str, str]]) -> str:
     urls = [value for _, key, value in entries if key == "remote.origin.url"]
     if len(urls) != 1:
         raise ResetError(f"origin has {len(urls)} URLs, not one; refusing to fetch")
-    if not _is_github_url_of(urls[0], repository.repo):
-        raise ResetError(f"origin is {urls[0][:200]!r}, not {repository.repo}; refusing to fetch")
+    return urls[0]
 
 
 def _is_github_url_of(url: str, repo: str) -> bool:
     """`url` is exactly an https or ssh GitHub URL of `repo`: no other host, user,
-    port, path, query or surrounding space."""
+    port, path, query or surrounding space. ASCII only: a case-insensitive match of
+    `str` would let look-alikes such as U+0131 or U+017F stand in for i and s."""
+    if not url.isascii():
+        return False
     name = re.escape(repo)
     return re.fullmatch(rf"(?:https://github\.com/{name}(?:\.git)?/?"
                         rf"|ssh://git@github\.com/{name}(?:\.git)?"
-                        rf"|git@github\.com:{name}(?:\.git)?)", url, re.IGNORECASE) is not None
+                        rf"|git@github\.com:{name}(?:\.git)?)", url,
+                        re.IGNORECASE | re.ASCII) is not None
 
 
 def _refuse_unsafe(raw: set[str]) -> None:
