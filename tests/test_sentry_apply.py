@@ -365,3 +365,20 @@ def test_a_finished_comment_is_linked_where_it_was_posted(world):
     assert report.lines == [f"PE-FRONTEND-3A: duplicate of {url(640)}"]
     assert url(640) in world.sentry.texts["4501"][0]
     assert touched == []
+
+
+@pytest.mark.parametrize("kind, op, extra", [
+    ("bug", "create_issue", {}), ("duplicate", "comment", {"duplicate_of": 640})])
+def test_an_issue_moved_during_the_github_step_gets_no_sentry_write(world, kind, op, extra):
+    world.github.existing(640)
+    write = getattr(world.github, op)
+
+    def moving(*args, **kwargs):
+        world.sentry.issues["4501"]["project"] = {"slug": "pe-backend"}
+        return write(*args, **kwargs)
+
+    setattr(world.github, op, moving)
+    report = world.apply(verdict(kind, **extra))
+    assert world.sentry.log == []
+    assert report.skipped and not report.pending
+    assert world.store().record(ORG, "4501").pending is None

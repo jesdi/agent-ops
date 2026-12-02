@@ -151,7 +151,12 @@ class _Job:
         return self.run.repository.repo
 
     def read(self) -> dict:
-        return read_issue(self.sentry, self.run.org, self.issue_id)
+        """The issue, while it is still in the run's Sentry project: every
+        Sentry write follows such a read."""
+        issue = read_issue(self.sentry, self.run.org, self.issue_id)
+        if not _in_project(issue, self.run.project):
+            raise Superseded("moved to another Sentry project")
+        return issue
 
     def save(self) -> None:
         self.store.save(self.run.org, self.issue_id, self.record)
@@ -347,6 +352,8 @@ def _note(job: _Job) -> None:
         return
     if job.pending.verdict == "ignore":
         _read_current(job)   # no "Archived" note without its archive
+    else:
+        job.read()
     job.sentry.add_note(job.run.org, job.issue_id, f"{_note_text(job)}\n({job.tag})")
     if not _noted(job):
         raise Unconfirmed("the note is not there")
