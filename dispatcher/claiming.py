@@ -91,19 +91,30 @@ def _ranked_again(cfg: Config, deps: Deps, by_issue: dict, repository: Repositor
         task = replace(task, labels=cand.labels)
     if _rank_rejected(cfg.state_dir, task):
         return False
+    turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
+    outcome = _apply(turn, task, _ranked_event(repository, task, cand, pass_started))
+    _after_ranked(cfg, deps, repository, cand, task, outcome)
+    return _swept(outcome)
+
+
+def _ranked_event(repository: Repository, task: TaskState, cand: Candidate,
+                  pass_started: str) -> Event:
     this_pass = bool(pass_started) and task.updated_at >= pass_started
     gone = task.status.kind is not Kind.DONE or workspace_gone(
         repository, task.worktree, task.branch)
-    turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
-    outcome = _apply(turn, task, Event(EventType.CANDIDATE_RANKED,
-                                       Ranked(this_pass, cand.labels, gone)))
+    return Event(EventType.CANDIDATE_RANKED, Ranked(this_pass, cand.labels, gone))
+
+
+def _after_ranked(cfg: Config, deps: Deps, repository: Repository, cand: Candidate,
+                  task: TaskState, outcome: Transition | Ignore | Reject) -> None:
+    """A refused rank is remembered until the task changes; a re-arm refused for an
+    old checkout waits in Ready."""
     if isinstance(outcome, Reject):
         _rank_rejected_path(cfg.state_dir, task.repository, task.issue).write_text(
             rank_fingerprint(task))
     if isinstance(outcome, Ignore) and outcome.reason == OLD_CHECKOUT:
         _wait_in_ready(cfg, deps, repository, cand.number, "old-checkout",
                        f"a re-arm is refused: {OLD_CHECKOUT}")
-    return _swept(outcome)
 
 
 def _swept(outcome: Transition | Ignore | Reject) -> bool:

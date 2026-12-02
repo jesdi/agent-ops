@@ -1127,6 +1127,17 @@ def _on_timeline(e: dict, repository: str, issue: int) -> bool:
             and e.get("event") in _TIMELINE_EVENTS)
 
 
+def _next_segment(e: dict, last_stage: str) -> tuple[tuple[str, str] | None, str]:
+    """The (label, kind) segment a transition event opens, None for `merged` and
+    `not-reproduced` (the two events that end a timeline), and the stage last named."""
+    kind = e["event"]
+    stage = e.get("stage", "") or last_stage
+    if kind in ("stage-started", "parked"):
+        last_stage = stage
+    return {"claimed": (Stage.QUEUED.value, "stage"), "stage-started": (stage, "stage"),
+            "parked": ("parked", "parked"), "resumed": (stage, "stage")}.get(kind), last_stage
+
+
 def stage_timeline(events: list[dict], repository: str, issue: int, *,
                    now: datetime) -> list[TimelineEntry]:
     """Closed segments between this issue's transition events, in order; the
@@ -1168,19 +1179,8 @@ def stage_timeline(events: list[dict], repository: str, issue: int, *,
         ts = _parse_ts(e.get("ts", ""))
         if ts is None:
             continue
-        kind = e["event"]
         close(ts)
-        if kind == "claimed":
-            open_seg = (Stage.QUEUED.value, "stage", ts)
-        elif kind == "stage-started":
-            last_stage = e.get("stage", "") or last_stage
-            open_seg = (last_stage, "stage", ts)
-        elif kind == "parked":
-            last_stage = e.get("stage", "") or last_stage
-            open_seg = ("parked", "parked", ts)
-        elif kind == "resumed":
-            open_seg = (e.get("stage", "") or last_stage, "stage", ts)
-        elif kind in ("merged", "not-reproduced"):   # the two events that end a timeline
-            open_seg = None
+        seg, last_stage = _next_segment(e, last_stage)
+        open_seg = (*seg, ts) if seg else None
     close(now, ongoing=True)
     return out
