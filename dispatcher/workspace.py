@@ -524,24 +524,24 @@ def remove_workspace(repository: Repository, wt: str, branch: str,
     module rule "worktrees are never auto-deleted" still holds for crashed
     and failed tasks, which keep theirs for autopsy). Best-effort at every
     step: the branch is merged, so nothing here is load-bearing, and a
-    failure must not abort the done path."""
+    failure must not abort the done path. The session could write the clone's
+    metadata, so every git call runs no hook and no command its config names."""
     if dry_run:
         print(f"[dry-run] remove worktree {wt} and local branch {branch}")
         return
-
+    clone = repository.clone_path
     try:
-        _sh(["git", "worktree", "remove", "--force", wt],
-            cwd=repository.clone_path)
-    except (OSError, subprocess.SubprocessError):
+        _quiet_git(wt, None, "worktree", "remove", "--force", wt, cwd=clone)
+    except (OSError, ResetError):
         shutil.rmtree(wt, ignore_errors=True)
         try:
-            _sh(["git", "worktree", "prune"], cwd=repository.clone_path)
-        except (OSError, subprocess.SubprocessError):
+            _quiet_git(clone, None, "worktree", "prune")
+        except (OSError, ResetError):
             pass
     try:
-        _sh(["git", "branch", "-D", branch], cwd=repository.clone_path)
-    except (OSError, subprocess.SubprocessError):
-        pass  # already gone, or never created locally
+        _quiet_git(clone, None, "branch", "-D", branch)
+    except (OSError, ResetError):
+        pass  # already gone, never created locally, or its config is refused
 
 
 def workspace_gone(repository: Repository, wt: str, branch: str) -> bool:
