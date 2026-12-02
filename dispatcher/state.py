@@ -788,13 +788,19 @@ def _rank_rejected_path(state_dir: str | Path, repository: str, issue: int) -> P
     return Path(state_dir) / f"{RANK_REJECTED_PREFIX}{task_key(repository, issue)}"
 
 
+def rank_fingerprint(task: TaskState) -> str:
+    """What a rejection is remembered for: the task state and the labels the card was
+    ranked with, so removing a label reopens a refusal that the label caused."""
+    return f"{task.updated_at}|{','.join(sorted(task.labels))}"
+
+
 def _rank_rejected(state_dir: str | Path, task: TaskState) -> bool:
     """Edge-triggered like _mark_wake_blocked: the table already refused this
     very task state on `candidate-ranked` (the marker holds its updated_at),
     so a card left in Ready is not refused, and logged, every pass. Any
     change to the task reopens the question."""
     p = _rank_rejected_path(state_dir, task.repository, task.issue)
-    return p.exists() and p.read_text() == task.updated_at
+    return p.exists() and p.read_text() == rank_fingerprint(task)
 
 
 UNREADABLE_TASK_FILE = "unreadable task file"

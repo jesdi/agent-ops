@@ -362,6 +362,14 @@ class GitHubClient:
         self._host(repo, ["gh", "issue", "close", str(number), "--repo", repo,
               "--reason", "completed"])
 
+    def close_not_planned(self, repository: Repository, issue: int) -> None:
+        """Close the issue as not planned, without a comment."""
+        if self.dry_run:
+            print(f"[dry-run] close_not_planned #{issue}")
+            return
+        self._host(repository.repo, ["gh", "issue", "close", str(issue), "--repo",
+                                     repository.repo, "--reason", "not planned"])
+
     def claim(self, repository: Repository, cand: Candidate) -> None:
         if self.dry_run:
             print(f"[dry-run] claim #{cand.number} ({cand.title})")

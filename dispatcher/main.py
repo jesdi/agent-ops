@@ -32,7 +32,7 @@ from dispatcher.state import TaskState, load_all
 from dispatcher.claims import box_free
 from telegram.notify import Notifier
 from dispatcher.drive import (_admission_candidates, _drive_task, _driven, _flush_finished,
-                             _wake_reached, _woken)
+                             _wake_reached, _wake_unfinished, _woken)
 from dispatcher.executor import _fail_task_crash
 from dispatcher.claiming import _claim_new, _reconcile_boards
 from dispatcher.pr_watch import _poll_prs, _wake_ci
@@ -118,6 +118,7 @@ def _run_pass(cfg: Config, deps: Deps, dry_run: bool = False,
     # so one repository's new claims never starve another's approved spec.
     _drive_in_progress(eff, deps, admit, order, dry_run)
     _wake_reached(eff, deps)
+    _wake_unfinished(eff, deps)
     _drive_wakes(eff, deps, admit, order, dry_run)
     if not dry_run:
         eff = _launch_requested(cfg, eff, deps, admit, order, config_path)

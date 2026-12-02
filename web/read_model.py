@@ -896,7 +896,7 @@ def median_cycle_seconds(events: list[dict], last: int = 20) -> float | None:
     return tail[n // 2] if n % 2 else (tail[n // 2 - 1] + tail[n // 2]) / 2
 
 
-_TIMELINE_EVENTS = {"claimed", "stage-started", "parked", "resumed", "merged"}
+_TIMELINE_EVENTS = {"claimed", "stage-started", "parked", "resumed", "merged", "not-reproduced"}
 
 
 class NextClaimView(BaseModel):
@@ -1180,7 +1180,7 @@ def stage_timeline(events: list[dict], repository: str, issue: int, *,
             open_seg = ("parked", "parked", ts)
         elif kind == "resumed":
             open_seg = (e.get("stage", "") or last_stage, "stage", ts)
-        elif kind == "merged":
+        elif kind in ("merged", "not-reproduced"):   # the two events that end a timeline
             open_seg = None
     close(now, ongoing=True)
     return out

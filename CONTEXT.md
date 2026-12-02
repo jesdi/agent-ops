@@ -209,7 +209,11 @@ _Avoid_: Sentry triage sweep (the triage sweep is the nightly backlog one)
 The stage before `spec` for an issue labelled `sentry-source` that carries
 neither `reproduced` nor `not-reproduced`: the session tries to trigger the bug
 and adds one of the two. It runs `models.reproduce`, or the policy's own
-triage list when that is not written; it has no track, so no pin applies.
+triage list when that is not written; it has no track, so no pin applies. An
+outcome of `not-reproduced` closes the issue as not planned (card in Wont do) and
+ends the task as done. To re-arm it, the operator reopens the issue, removes the
+`not-reproduced` label and moves the card to Ready; the issue must have `auto`, and
+the next claim runs `reproduce` again.
 
 **Pinned track**:
 A track named in `models.pinned`. Required pace, the session-bound rule and a

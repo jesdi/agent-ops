@@ -539,6 +539,15 @@ def remove_workspace(repository: Repository, wt: str, branch: str,
         pass  # already gone, or never created locally
 
 
+def workspace_gone(repository: Repository, wt: str, branch: str) -> bool:
+    """Neither the task's worktree nor its local branch is left."""
+    if Path(wt).exists():
+        return False
+    listed = subprocess.run(["git", "branch", "--list", branch], cwd=repository.clone_path,
+                            capture_output=True, text=True, check=True)
+    return not listed.stdout.strip()
+
+
 class ResetError(RuntimeError):
     """The worktree could not be reset to its base; nothing past the failed check
     or fetch was changed."""

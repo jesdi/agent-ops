@@ -18,14 +18,15 @@ from dispatcher.executor import _Turn, _apply, _report_provisioning_failure
 from dispatcher.github import Candidate
 from dispatcher.launch_choice import (ClaimCandidate, Launch, _candidate_launch,
                                       _consume_execution_choice)
-from dispatcher.lifecycle import (Event, EventType, Ignore, Ranked, Reject,
+from dispatcher.lifecycle import (OLD_CHECKOUT, Event, EventType, Ignore, Ranked, Reject,
                                   SweepTombstone, Transition)
 from dispatcher.models import Order, track_from_labels
 from dispatcher.stage_launch import _spawn_stage, _task_token
 from dispatcher.state import (Stage, TaskState, _rank_rejected, _rank_rejected_path,
                               _readable_tasks, allocate_slot, load, load_all, max_slots,
-                              save)
-from dispatcher.workspace import MissingBaseError, create_workspace
+                              rank_fingerprint, save)
+from dispatcher.status import Kind
+from dispatcher.workspace import MissingBaseError, create_workspace, workspace_gone
 
 
 def _reconcile_boards(cfg: Config, deps: Deps) -> None:
@@ -86,15 +87,22 @@ def _ranked_again(cfg: Config, deps: Deps, by_issue: dict, repository: Repositor
     task = by_issue.get((repository.name, cand.number))
     if task is None:
         return True
+    if task.stage is Stage.REPRODUCE:   # a wake reads the outcome label a crashed run published
+        task = replace(task, labels=cand.labels)
     if _rank_rejected(cfg.state_dir, task):
         return False
     this_pass = bool(pass_started) and task.updated_at >= pass_started
-    if task.stage is Stage.REPRODUCE:   # a wake reads the outcome label a crashed run published
-        task = replace(task, labels=cand.labels)
+    gone = task.status.kind is not Kind.DONE or workspace_gone(
+        repository, task.worktree, task.branch)
     turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
-    outcome = _apply(turn, task, Event(EventType.CANDIDATE_RANKED, Ranked(this_pass)))
+    outcome = _apply(turn, task, Event(EventType.CANDIDATE_RANKED,
+                                       Ranked(this_pass, cand.labels, gone)))
     if isinstance(outcome, Reject):
-        _rank_rejected_path(cfg.state_dir, task.repository, task.issue).write_text(task.updated_at)
+        _rank_rejected_path(cfg.state_dir, task.repository, task.issue).write_text(
+            rank_fingerprint(task))
+    if isinstance(outcome, Ignore) and outcome.reason == OLD_CHECKOUT:
+        _wait_in_ready(cfg, deps, repository, cand.number, "old-checkout",
+                       f"a re-arm is refused: {OLD_CHECKOUT}")
     return _swept(outcome)
 
 

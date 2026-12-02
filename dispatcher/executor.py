@@ -22,7 +22,8 @@ from dispatcher.launch_choice import (Launch, _choose_launch, _consume_execution
                                       _drop_override, _last_launched, _saved_override)
 from dispatcher.lifecycle import (AcquireSlot, Admission, ApplyRound, At, CancelIssue,
                                   ClearTurnMarkers, ContinueSession, EndPokeStretch,
-                                  EndSession, EnterGate, Event, EventType, FinishMerged, Flush,
+                                  EndSession, EnterGate, Event, EventType, FinishMerged,
+                                  FinishNotReproduced, Flush,
                                   Ignore, LaunchFailure, LinkPR, MarkAsked, Notify, Pane, Poke,
                                   PublishOutcome, PublishSpec, RecordBackgroundWait, Reject,
                                   ReleaseCard, ReleaseSlot, ReportCrash, ReportTaskCrash,
@@ -44,7 +45,7 @@ from dispatcher.state import (NO_POKES, NO_SLOT, Stage, StageSignal, TaskState,
                               delete, end, load, max_slots, read_session, save)
 from dispatcher.status import _WAKEABLE, FailReason, HumanReason, Kind, Status, occupies
 from dispatcher.workspace import (ResetError, remove_workspace, reset_to_base,
-                                  unlink_symlinked_agent)
+                                  unlink_symlinked_agent, workspace_gone)
 
 log = logging.getLogger(__name__)
 
@@ -819,10 +820,40 @@ def _merge_finished(turn: _Turn, task: TaskState, act: FinishMerged) -> TaskStat
     return replace(task, done_at=_now())
 
 
+def _not_reproduced_finished(turn: _Turn, task: TaskState,
+                             act: FinishNotReproduced) -> TaskState:
+    """The issue closes as not planned (one the operator already closed is left as it is),
+    its card moves to Wont do, the artifacts are collected, and the worktree and local
+    branch must be gone. Every step repeats safely, so a crash anywhere in it is finished
+    by the next pass. The task ends as done without `done_at`: only a merge sets that."""
+    deps, repository = turn.deps, turn.repository
+    if not turn.dry_run and deps.github.issue_state(repository.repo, task.issue) == "OPEN":
+        deps.github.close_not_planned(repository, task.issue)
+    try:
+        deps.github.set_status(repository, task.issue, "Wont do")
+    except BoardError as exc:  # no Wont do on the board: a retry cannot help
+        print(f"[warn] {repository.name}: board not updated for #{task.issue} — {exc}",
+              file=sys.stderr)
+    if not turn.dry_run:
+        task_artifacts.collect(turn.cfg.state_dir, task, repository.repo, auth=deps.github.auth)
+    remove_workspace(repository, task.worktree, task.branch, dry_run=turn.dry_run)
+    if not turn.dry_run and not workspace_gone(repository, task.worktree, task.branch):
+        raise RuntimeError(f"the worktree or branch of #{task.issue} could not be removed")
+    # Before the commit: a death after the commit would leave a done task whose timeline
+    # never ends, and no later pass drives it. A retry may log it twice.
+    eventlog.append_event(turn.cfg.state_dir, "not-reproduced", repository=task.repository,
+                          issue=task.issue, stage=task.stage.value)
+    return task
+
+
 def _tombstone_swept(turn: _Turn, task: TaskState, act: SweepTombstone) -> TaskState:
     """After the commit the ended task's file goes, so its ranked card is
     claimed fresh."""
     def sweep(saved: TaskState) -> None:
+        if saved.status.kind is Kind.DONE:   # a re-armed `reproduce` task starts clean
+            reproduction.discard(turn.cfg.state_dir, saved)
+            _rank_rejected_path(turn.cfg.state_dir, saved.repository, saved.issue).unlink(
+                missing_ok=True)
         delete(turn.cfg.state_dir, saved.repository, saved.issue)
         eventlog.append_event(turn.cfg.state_dir, "reopened", repository=saved.repository,
                               issue=saved.issue,
@@ -864,6 +895,7 @@ _ACT: dict[type, Callable[..., TaskState]] = {
     WakeBlocked: _wake_blocked, ResetRounds: _rounds_reset, SetResumeOverride: _override_set,
     ReleaseCard: _card_released, CancelIssue: _issue_canceled, SweepTombstone: _tombstone_swept,
     Flush: _flushed, FinishMerged: _merge_finished,
+    FinishNotReproduced: _not_reproduced_finished,
     SaveOutcome: _outcome_saved, PublishOutcome: _outcome_published,
     ResetWorktree: _worktree_reset, WriteToken: _token_taken,
 }

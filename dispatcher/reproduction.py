@@ -51,6 +51,11 @@ def load(state_dir: str | Path, task: TaskState) -> dict | None:
     return record if ok else None
 
 
+def discard(state_dir: str | Path, task: TaskState) -> None:
+    """Delete the task's saved outcome, whatever attempt it names."""
+    _path(state_dir, task).unlink(missing_ok=True)
+
+
 def _save(state_dir: str | Path, task: TaskState, record: dict) -> None:
     path = _path(state_dir, task)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,9 +125,14 @@ def publish(github, state_dir: str | Path, repository, task: TaskState) -> TaskS
         finish("comment")
     others = [o for o in OUTCOMES if o != outcome]
     if "label" not in record["done"]:
+        # Both writes repeat until the step is recorded, so a failure or death before,
+        # between or after them is redone; the issue's current labels say whether the
+        # add already happened, so it is never made twice.
         for other in others:
             github.remove_label(repository, task.issue, other)
-        github.add_label(repository, task.issue, outcome)
+        issue = github.repo_issue(repository.repo, task.issue)
+        if issue is None or outcome not in issue["labels"]:
+            github.add_label(repository, task.issue, outcome)
         finish("label")
     labels = tuple(x for x in task.labels if x not in others and x != outcome)
     return replace(task, labels=(*labels, outcome))

@@ -94,6 +94,7 @@ class FakeGitHub:
         self.login = "agent-bot"
         self.comments = []           # (issue, body)
         self.comment_raises = False
+        self.labels = {c.number: set(c.labels) for c in self.cands}  # issue -> labels now
 
     def issue_body(self, repository, issue):
         return ""
@@ -110,6 +111,14 @@ class FakeGitHub:
 
     def add_label(self, repository, issue, label):
         self.labeled.append((issue, label))
+        self.labels.setdefault(issue, set()).add(label)
+
+    def remove_label(self, repository, issue, label):
+        self.labels.get(issue, set()).discard(label)
+
+    def repo_issue(self, repo, number):
+        return {"number": number, "state": self.issue_state(repo, number), "body": "",
+                "labels": sorted(self.labels.get(number, ()))}
 
     def set_status(self, repository, issue, status):
         self.statused.append((issue, status))

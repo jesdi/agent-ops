@@ -445,21 +445,3 @@ def test_a_session_that_ends_without_an_outcome_publishes_nothing_and_can_still_
     b.run()
     assert len(b.gh.outcome_comments()) == 1 and "reproduced" in b.labels()
     assert b.task(ISSUE).stage.value == "spec"
-
-
-# --- 13 ----------------------------------------------------------------------------------
-
-def test_a_not_reproduced_outcome_is_saved_and_the_task_parks_for_the_operator(
-        tmp_path, monkeypatch):
-    b = box(tmp_path, monkeypatch)
-    b.report(outcome="not-reproduced", comment="TRIED-SAFARI: no crash\n")
-    b.run()
-    b.run()
-    assert b.record()["outcome"] == "not-reproduced"
-    assert b.record()["comment"] == "TRIED-SAFARI: no crash\n"
-    assert b.gh.comments == [] and b.gh.writes == [] and b.gh.canceled == []
-    task = b.task(ISSUE)
-    assert task.stage.value == "reproduce"
-    assert task.status.kind is Kind.PARKED_HUMAN and task.status.reason is HumanReason.OPERATOR
-    assert task.status.note
-    assert b.sessions.stages() == ["reproduce"]

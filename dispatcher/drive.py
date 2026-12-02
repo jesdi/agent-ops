@@ -21,7 +21,7 @@ from dispatcher.config import Config, Repository, policy_for
 from dispatcher.deps import Admit, Deps
 from dispatcher.executor import _Turn, _apply, _look
 from dispatcher.launch_choice import _choose_launch, _execution_override_for, entry_stage
-from dispatcher.lifecycle import Event, EventType, Stranded, Woken
+from dispatcher.lifecycle import Event, EventType, Ranked, Stranded, Woken
 from dispatcher.models import ModelPolicy, Order, track_gone
 from dispatcher.stage_launch import _grace_elapsed, _park_for_login, _signal_of, _url
 from dispatcher.state import (UNREADABLE_TASK_FILE, Stage, StageSignal, TaskState,
@@ -81,6 +81,24 @@ def _oldest_first(cfg: Config):
     repository-list order so a pass is deterministic."""
     rank = {t.name: i for i, t in enumerate(cfg.repositories)}
     return lambda t: (t.updated_at, rank[t.repository])
+
+
+def _unfinished(cfg: Config) -> Callable[[TaskState], bool]:
+    """A failed reproduce task whose saved outcome is `not-reproduced`: its issue may be
+    closed by now, so no ranking will ever bring it back to finish."""
+    def wants(task: TaskState) -> bool:
+        if task.status.kind is not Kind.FAILED or task.stage is not Stage.REPRODUCE:
+            return False
+        record = reproduction.load(cfg.state_dir, task)
+        return record is not None and record["outcome"] == reproduction.NOT_REPRODUCED
+    return wants
+
+
+def _wake_unfinished(cfg: Config, deps: Deps) -> None:
+    """Wake each such task to finish its saved outcome; reproduce does not run again."""
+    for repository, task in _admission_candidates(cfg, _unfinished(cfg)):
+        turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
+        _apply(turn, task, Event(EventType.CANDIDATE_RANKED, Ranked(False, task.labels)))
 
 
 def _wake_reached(cfg: Config, deps: Deps) -> None:
@@ -231,12 +249,21 @@ def _attach(turn: _Turn, task: TaskState, event: Event) -> None:
 
 
 def _observed(turn: _Turn, task: TaskState) -> tuple[TaskState, Event | None]:
-    signal = _signal_of(task)
+    signal = _signal_of(task) or _saved_report(turn.cfg, task)
     policy = policy_for(turn.cfg, turn.repository)
     task, turn.signal = _adopt_track(turn.cfg, policy, task, signal, turn.dry_run)
     if task.status.kind is Kind.WAKING:
         return task, _launch_due(turn, task, policy)
     return task, classify(_observation(turn, task, policy))
+
+
+def _saved_report(cfg: Config, task: TaskState) -> StageSignal | None:
+    """The `done` of a reproduce task whose worktree is gone after its `not-reproduced`
+    outcome was saved: the finish was cut short after the teardown."""
+    record = reproduction.load(cfg.state_dir, task) if task.stage is Stage.REPRODUCE else None
+    if record is None or record["outcome"] != reproduction.NOT_REPRODUCED:
+        return None
+    return StageSignal(stage="reproduce", status="done", outcome=record["outcome"])
 
 
 def _launch_due(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Event | None:

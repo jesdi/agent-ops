@@ -11,7 +11,7 @@ from typing import Callable, Mapping, NamedTuple
 
 from dispatcher.artifacts import REVIEW_PAGE, CheckResult, PlanRevision
 from dispatcher.loops import Decision, ResetCause, Retry
-from dispatcher.reproduction import REPRODUCED, Reproduction
+from dispatcher.reproduction import NOT_REPRODUCED, REPRODUCED, Reproduction
 from dispatcher.loops import Outcome as Rounds
 from dispatcher.state import Stage, StageSignal, TaskState, operator_request
 from dispatcher.status import Cause, FailReason, HumanReason, Kind, Status, occupies
@@ -169,6 +169,8 @@ class Woken:
 class Ranked:
     """candidate-ranked."""
     this_pass: bool           # the task ended in this pass
+    labels: tuple[str, ...] = ()   # the labels the card is ranked with
+    checkout_gone: bool = True     # the task's worktree and local branch are both gone
 
 
 @dataclass(frozen=True)
@@ -358,6 +360,12 @@ class FinishMerged:
 
 
 @dataclass(frozen=True)
+class FinishNotReproduced:
+    """Close the issue as not planned, board Wont do, collect artifacts, remove the
+    worktree and the branch."""
+
+
+@dataclass(frozen=True)
 class SweepTombstone:
     """Delete the ended task's file for a fresh claim of its issue."""
 
@@ -457,7 +465,7 @@ class ClearTurnMarkers:
 
 Action = (AcquireSlot | ReleaseSlot | EndSession | ContinueSession | RespawnStage
           | SaveOutcome | PublishOutcome | ResetWorktree | WriteToken | SpawnAddressReview | WakeBlocked | SetResumeOverride | ResetRounds | ReleaseCard
-          | CancelIssue | FinishMerged | SweepTombstone | Flush | TypeLoginCode | Notify
+          | CancelIssue | FinishMerged | FinishNotReproduced | SweepTombstone | Flush | TypeLoginCode | Notify
           | RetryStage | PublishSpec | ApplyRound | Poke | EndPokeStretch
           | RecordBackgroundWait | ReportCrash | ReportTaskCrash | MarkAsked | EnterGate
           | LinkPR | ClearTurnMarkers)
@@ -520,6 +528,26 @@ def finishes_reproduced(f: Facts) -> bool:
 
 def finishes_not_reproduced(f: Facts) -> bool:
     return f.event.detail.finish is not None and not finishes_reproduced(f)
+
+
+OUTCOME_LABELS = (REPRODUCED, NOT_REPRODUCED)
+OLD_CHECKOUT = "the old worktree or branch is still there"
+
+
+def _rearmed(f: Facts) -> bool:
+    """A done reproduce task whose issue is a Sentry issue, ranked with `auto` and
+    neither outcome label: the operator re-armed it."""
+    labels = f.event.detail.labels
+    return (f.stage is Stage.REPRODUCE and "sentry-source" in labels and "auto" in labels
+            and not set(labels) & set(OUTCOME_LABELS))
+
+
+def rearm_ready(f: Facts) -> bool:
+    return _rearmed(f) and f.event.detail.checkout_gone
+
+
+def rearm_blocked(f: Facts) -> bool:
+    return _rearmed(f) and not f.event.detail.checkout_gone
 
 
 def published_unsaved(f: Facts) -> bool:
@@ -614,10 +642,6 @@ def _wake_blocked(f: Facts) -> WakeBlocked:
 def _resume_override(f: Facts) -> SetResumeOverride:
     choice = f.event.detail
     return SetResumeOverride(choice.model, choice.bypass_usage, choice.text)
-
-
-def _not_reproduced_question(f: Facts) -> Notify:
-    return Notify("parked_question", NOT_REPRODUCED_NOTE)
 
 
 def _published_question(f: Facts) -> Notify:
@@ -837,12 +861,11 @@ def _spec_done(f: Facts) -> Transition | Ignore:
                       Transition(Status(Kind.RUNNING), Stage.PLAN, (RespawnStage(Stage.PLAN),)))
 
 
-NOT_REPRODUCED_NOTE = ("the reproduce session could not reproduce the bug; its outcome is "
-                       "saved and nothing is published until the operator decides")
 PUBLISHED_UNSAVED_NOTE = ("the issue already carries a reproduce outcome label and no "
                           "outcome of this attempt is saved; reproduce does not run again")
 # What finishing a reproduced outcome does, in this order: the session ends, the outcome
 # is saved, published, the worktree reset, and only then the write token and spec.
+FINISH_NOT_REPRODUCED = (SaveOutcome(), EndSession(), PublishOutcome(), FinishNotReproduced())
 FINISH_REPRODUCED = (EndSession(), SaveOutcome(), PublishOutcome(), ResetWorktree(),
                      WriteToken(Stage.SPEC), RespawnStage(Stage.SPEC))
 
@@ -850,13 +873,13 @@ FINISH_REPRODUCED = (EndSession(), SaveOutcome(), PublishOutcome(), ResetWorktre
 def _reproduce_done(f: Facts) -> Transition | Ignore:
     """A reproduce session's `done`: an invalid report is retried once; a
     `reproduced` outcome goes on to spec once spec is admitted; `not-reproduced`
-    is saved and parks the task until ticket 07."""
+    finishes the task as done."""
     found = _report(f).reproduction
     if found is None or not found.ok:
         return _bounce(f, Retry.REPRODUCE_SIGNAL,
                        found.reason if found else "no reproduce report was read")
     if found.outcome != REPRODUCED:
-        return _asking(f, HumanReason.OPERATOR, NOT_REPRODUCED_NOTE, SaveOutcome())
+        return Transition(Status(Kind.DONE), f.stage, FINISH_NOT_REPRODUCED)
     return _launching(f, Stage.SPEC,
                       Transition(Status(Kind.RUNNING), Stage.SPEC, FINISH_REPRODUCED))
 
@@ -1180,9 +1203,8 @@ TABLE: tuple[Row, ...] = _complete([
         derive=(_wake_blocked,)),
     Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, guard=finishes_reproduced,
         move=(Stage.REPRODUCE, Stage.SPEC), actions=FINISH_REPRODUCED),
-    Row(K.WAKING, E.RESUME_ADMITTED, K.PARKED_HUMAN, guard=finishes_not_reproduced,
-        build=_human(HumanReason.OPERATOR, NOT_REPRODUCED_NOTE),
-        actions=(SaveOutcome(),), derive=(_not_reproduced_question,)),
+    Row(K.WAKING, E.RESUME_ADMITTED, K.DONE, guard=finishes_not_reproduced,
+        actions=FINISH_NOT_REPRODUCED),
     Row(K.WAKING, E.RESUME_ADMITTED, K.PARKED_HUMAN, guard=published_unsaved,
         build=_human(HumanReason.OPERATOR, PUBLISHED_UNSAVED_NOTE),
         derive=(_published_question,)),
@@ -1199,7 +1221,7 @@ TABLE: tuple[Row, ...] = _complete([
     *_rest([E.RESUME_ADMITTED], Ignore("not waking")),
 
     # candidate-ranked (requirement 12)
-    *_rows((K.FAILED, K.CANCELED), [E.CANDIDATE_RANKED], Ignore("ended in this pass"),
+    *_rows((K.FAILED, K.CANCELED, K.DONE), [E.CANDIDATE_RANKED], Ignore("ended in this pass"),
            guard=ended_this_pass),
     Row(K.FAILED, E.CANDIDATE_RANKED, K.FAILED, guard=pr_closed, build=_stay,
         actions=(SweepTombstone(),)),
@@ -1209,6 +1231,10 @@ TABLE: tuple[Row, ...] = _complete([
     Row(K.FAILED, E.CANDIDATE_RANKED, K.WAKING, build=_wake(Cause.RANKED),
         actions=(ResetRounds(),)),
     Row(K.CANCELED, E.CANDIDATE_RANKED, K.CANCELED, actions=(SweepTombstone(),)),
+    # A re-armed `reproduce` task is checked before the general refusal.
+    Row(K.DONE, E.CANDIDATE_RANKED, Ignore(OLD_CHECKOUT), guard=rearm_blocked),
+    Row(K.DONE, E.CANDIDATE_RANKED, K.DONE, guard=rearm_ready, build=_stay,
+        actions=(SweepTombstone(),)),
     Row(K.DONE, E.CANDIDATE_RANKED, Reject("the task is done")),
     *_rest([E.CANDIDATE_RANKED], Ignore("the issue has a live task")),
 

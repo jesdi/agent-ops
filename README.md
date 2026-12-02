@@ -85,6 +85,10 @@ flowchart LR
 flowchart LR
     queued["Queued"] --> gate{"Usage (pace) &<br/>capacity gate"}
     gate --> spec["Spec stage<br/>(proposal, spec)"]
+    gate -. "Sentry bug, not yet reproduced" .-> reproduce["Reproduce stage<br/>(read-only)"]
+    reproduce -- reproduced --> spec
+    reproduce -- "not-reproduced: closed, Wont do" --> wont(["Done, not planned"])
+    wont -. "reopen, remove label, Ready + auto" .-> gate
     spec --> plan["Plan stage<br/>(design, tickets)"]
     plan --> review{"Plan review gate<br/>(from your phone)"}
     plan -- "gate skip" --> implement
@@ -363,6 +367,14 @@ token directory holds no commit-signing key. The stage name is saved in the task
 file, so a release from before it cannot load such a task. Before a rollback,
 every task in `reproduce` must finish or be canceled. A task file written before
 this stage still loads (its `attempt` is empty).
+
+With outcome `not-reproduced` the issue gets the attempts comment and the
+`not-reproduced` label, is closed as not planned and its card moves to Wont do;
+the task's artifacts are collected, its worktree and local branch are removed and
+it ends as done. To re-arm it, reopen the issue, remove the `not-reproduced` label
+and move the card to Ready; the issue must still have `auto`. The next claim then
+runs `reproduce` again while the done task is kept. It is refused, and reported
+once, while the old worktree or branch still exists.
 
 ### Migrating task files
 
