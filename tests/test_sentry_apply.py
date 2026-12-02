@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 
 from dispatcher import github, sentry_apply, sentry_client, sentry_text
-from test_sentry_apply_acceptance import (NOW, ORG, REPO, World, client,
+from test_sentry_apply_acceptance import (NOW, ORG, REPO, Crash, World, client,
                                           fake_sentry_server, marker, sentry_issue,
                                           url, verdict)
 
@@ -381,4 +381,26 @@ def test_an_issue_moved_during_the_github_step_gets_no_sentry_write(world, kind,
     report = world.apply(verdict(kind, **extra))
     assert world.sentry.log == []
     assert report.skipped and not report.pending
+    assert world.store().record(ORG, "4501").pending is None
+
+
+def test_a_crash_while_closing_does_not_post_twice(world):
+    # Aged out of the inbox, so only its backlog entry keeps it eligible.
+    world.sentry.issues["4501"]["inbox"] = None
+    world.store().add_backlog(ORG, "pe-frontend", "4501", NOW - timedelta(days=8))
+    world.github.existing(640)
+    store = world.store()
+
+    def crash(org, issue_id):
+        raise Crash()
+
+    store.drop_backlog = crash
+    with pytest.raises(Crash):
+        sentry_apply.apply(world.run(), world.file(verdict("duplicate", duplicate_of=640)),
+                           world.sentry, world.github, store)
+
+    world.apply(verdict("duplicate", duplicate_of=640))
+    assert world.github.count("comment") == 1
+    assert len(world.sentry.texts["4501"]) == 1
+    assert world.store().backlog_added(ORG, "4501") is None
     assert world.store().record(ORG, "4501").pending is None

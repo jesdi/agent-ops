@@ -163,12 +163,14 @@ class _Job:
 
     def close(self, keep_backlog: bool = False) -> None:
         """End the attempt, if there is one; `filed` stays. The backlog entry
-        goes too, unless the issue still waits to be judged again."""
+        goes too, unless the issue still waits to be judged again. It goes
+        first: a crash in between leaves the attempt to finish, not an
+        eligible issue whose next attempt would post again."""
+        if not keep_backlog:
+            self.store.drop_backlog(self.run.org, self.issue_id)
         if self.record.pending:
             self.record.pending = None
             self.save()
-        if not keep_backlog:
-            self.store.drop_backlog(self.run.org, self.issue_id)
 
     @property
     def link(self) -> str:
