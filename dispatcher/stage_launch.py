@@ -257,19 +257,20 @@ def _spawn_stage(cfg: Config, deps: Deps, repository: Repository, task: TaskStat
 
 
 def _task_token(cfg: Config, deps: Deps, repository: Repository,
-                task: TaskState, stage: Stage | None = None) -> str | None:
+                task: TaskState, stage: Stage) -> str | None:
     """The gh config a launch of `task` mounts (`gh_config` of every launch):
     its token directory, never the host's own gh config. None: it can't launch
     this pass. An App error leaves the task as it is, for the next pass (a
     claimed task that never launched waits as waking(launch), which the next
     pass's drive launches); a repository the installation doesn't reach parks
     it for access (_wake_reached wakes it). The one place a launch asks for its
-    token, before the launch changes anything. `stage` is the stage it launches
-    (default: the task's); a reproduce token is read-only."""
+    token, before the launch changes anything. `stage` is the stage it launches,
+    never the saved one, which differs across a stage change; a reproduce token is
+    read-only."""
     try:
         return task_tokens.issue(deps.access, cfg.state_dir,
                                  task_key(task.repository, task.issue), repository.repo,
-                                 read_only=(stage or task.stage) is Stage.REPRODUCE)
+                                 read_only=stage is Stage.REPRODUCE)
     except github_app.AppError as exc:
         print(f"[warn] #{task.issue}: GitHub App error, its launch waits for the next pass: {exc}",
               file=sys.stderr)
