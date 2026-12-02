@@ -248,6 +248,12 @@ is unverified too.
 Each session's files stay in `<state_dir>/sentry-runs/`; the intake's records
 are in `<state_dir>/sentry/`.
 
+**Digest:** after queueing, `--sentry` sends one Telegram digest a UTC day of the issues
+closed as not planned with `not-reproduced` that no earlier digest listed (repository,
+number, title, link, Sentry permalink from the issue's marker). A quiet day sends
+nothing; a failed read or send marks nothing delivered, so the next run retries.
+Over 4,096 characters it goes as numbered messages. State: `<state_dir>/sentry/digest.json`.
+
 ## Two ways to drive it from your phone
 
 **Web console** (`web/` + `frontend/`) — the board view above, plus per-task

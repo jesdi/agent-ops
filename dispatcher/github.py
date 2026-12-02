@@ -190,6 +190,13 @@ class GitHubClient:
         read with the stored auth."""
         return board.repo_issues(repo, self._gh.repo(repo))
 
+    def closed_issues(self, repo: str) -> list[dict]:
+        """The closed `not-reproduced` issues of `repo` (board.closed_issues), read on the
+        pass's credential. A repository the App doesn't reach is a failed read."""
+        if self.auth.env(repo) is None:
+            raise OSError(f"the GitHub App does not reach {repo}")
+        return board.closed_issues(repo, self._gh.repo(repo))
+
     def repo_issue(self, repo: str, number: int) -> dict | None:
         """Issue `number` of `repo` as `repo_issues` lists it, read by number,
         so no listing lag hides it; None only when GitHub answers 404."""

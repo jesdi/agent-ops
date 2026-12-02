@@ -399,6 +399,31 @@ query($owner: String!, $name: String!, $endCursor: String) {
 """
 
 
+_CLOSED_ISSUES_QUERY = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 100, after: $endCursor, states: CLOSED, labels: ["not-reproduced"]) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number title url body stateReason closedAt labels(first: 100) { nodes { name } } }
+    }
+  }
+}
+"""
+
+
+def closed_issues(repo: str, gh: Gh) -> list[dict]:
+    """The closed `not-reproduced` issues of `repo`: number, title, url, body, labels,
+    state_reason (NOT_PLANNED, COMPLETED) and closed_at (UTC, to the second)."""
+    owner, name = repo.split("/", 1)
+    pages = json.loads(gh(["api", "graphql", "--paginate", "--slurp",
+                           "-f", f"query={_CLOSED_ISSUES_QUERY}",
+                           "-f", f"owner={owner}", "-f", f"name={name}"]))
+    return [{"number": n["number"], "title": n["title"], "url": n["url"], "body": n["body"] or "",
+             "labels": [label["name"] for label in n["labels"]["nodes"]],
+             "state_reason": n["stateReason"], "closed_at": n["closedAt"]}
+            for page in pages for n in page["data"]["repository"]["issues"]["nodes"]]
+
+
 def repo_issues(repo: str, gh: Gh) -> list[dict]:
     """Every issue of `repo`, open and closed, as ranking.rank reads them,
     with its node id. GraphQL pages, so no count cap. `gh` reads the repo."""

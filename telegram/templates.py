@@ -44,6 +44,20 @@ def _sentry(ctx: dict) -> str:
     return _capped(f"🛰 Sentry intake: {ctx['project']}", list(ctx["lines"]))
 
 
+DIGEST_TITLE_CHARS = 200
+
+
+def digest_entry(e: dict) -> str:
+    """One closed `not-reproduced` issue; its title is plain text, shortened."""
+    title = e["title"] if len(e["title"]) <= DIGEST_TITLE_CHARS else e["title"][:DIGEST_TITLE_CHARS - 1] + "…"
+    return f"• {e['repo']}#{e['number']} {title}\n{e['url']}\n{e['sentry']}"
+
+
+def _not_reproduced(ctx: dict) -> str:
+    part = f" ({ctx['part']}/{ctx['parts']})" if ctx["parts"] > 1 else ""
+    return f"🔍 Closed as not reproduced{part}\n\n" + "\n\n".join(map(digest_entry, ctx["entries"]))
+
+
 def _exam_link(ctx: dict) -> str:
     """The exam page on the console, when the box has one."""
     return f"\n{ctx['console']}/exam/{ctx['repo']}/{ctx['pr']}" if ctx.get("console") else ""
@@ -118,6 +132,7 @@ _TEMPLATES = {
     "queue": partial(_listing, "📊 agent-ops queue"),
     "triage_report": _triage,
     "sentry_report": _sentry,
+    "not_reproduced_digest": _not_reproduced,
 }
 
 
