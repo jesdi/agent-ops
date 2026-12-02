@@ -43,7 +43,12 @@ class Remapped(Exception):
 
 
 class Superseded(Exception):
-    """The issue changed since its verdict, which no longer applies to it."""
+    """The issue changed since its verdict, which no longer applies to it.
+    `keep_backlog`: it is still waiting to be judged again."""
+
+    def __init__(self, why: str, keep_backlog: bool = False):
+        super().__init__(why)
+        self.keep_backlog = keep_backlog
 
 
 @dataclass(frozen=True)
@@ -151,12 +156,14 @@ class _Job:
     def save(self) -> None:
         self.store.save(self.run.org, self.issue_id, self.record)
 
-    def close(self) -> None:
-        """End the attempt, if there is one; `filed` stays."""
+    def close(self, keep_backlog: bool = False) -> None:
+        """End the attempt, if there is one; `filed` stays. The backlog entry
+        goes too, unless the issue still waits to be judged again."""
         if self.record.pending:
             self.record.pending = None
             self.save()
-        self.store.drop_backlog(self.run.org, self.issue_id)
+        if not keep_backlog:
+            self.store.drop_backlog(self.run.org, self.issue_id)
 
     @property
     def link(self) -> str:
@@ -201,7 +208,8 @@ def _read_current(job: _Job) -> dict:
     and was undone looks like one that never landed, except for `_came_back`."""
     issue = job.read()
     if _came_back(job.pending, issue):
-        raise Superseded("it came back for review after its verdict")
+        # Sentry clears for_review after about 7 days: the backlog keeps it in line.
+        raise Superseded("it came back for review after its verdict", keep_backlog=True)
     if (job.pending.verdict == "ignore" and issue.get("status") != "unresolved"
             and not _is_archived(issue)):
         raise Superseded("no longer unresolved")
@@ -410,7 +418,7 @@ def _complete(job: _Job, report: Report) -> None:
     except Superseded as e:
         if job.pending.outcome:   # its GitHub step still happened
             _account(job, report)
-        _skip(job, f"{short}: {e}", report)
+        _skip(job, f"{short}: {e}", report, keep_backlog=e.keep_backlog)
     except Exception as e:  # one issue never stops the others
         log.warning("sentry %s/%s left pending", job.run.org, job.issue_id, exc_info=True)
         report.pending.append(f"{short}: {why(e)}")
@@ -420,9 +428,11 @@ def _complete(job: _Job, report: Report) -> None:
         job.close()
 
 
-def _skip(job: _Job, line: str, report: Report) -> None:
-    """End the attempt, if any. An issue for review is listed, and so judged, again."""
-    job.close()
+def _skip(job: _Job, line: str, report: Report, keep_backlog: bool = False) -> None:
+    """End the attempt, if any. An issue for review is listed, and so judged,
+    again; one that came back keeps its backlog entry too, so it still is
+    once it ages out of the inbox."""
+    job.close(keep_backlog)
     report.skipped.append(line)
 
 

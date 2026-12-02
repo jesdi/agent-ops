@@ -230,6 +230,21 @@ def test_resume_does_not_undo_an_escalation_after_a_landed_write(world, kind, op
     assert world.sentry.issues["4501"]["substatus"] == "archived_until_escalating"
 
 
+def test_an_issue_that_came_back_keeps_its_backlog_entry(world):
+    # Sentry clears for_review after about 7 days, so only the backlog keeps
+    # an escalated issue that aged out of the inbox in line to be judged again.
+    added = NOW - timedelta(days=1)
+    world.store().add_backlog(ORG, "pe-frontend", "4501", added)
+    restore = fail_next_read_after(world, "archive")
+    assert world.apply(verdict("ignore")).pending
+    restore()
+    world.sentry.escalate("4501")
+
+    assert world.resume().skipped
+    assert world.store().record(ORG, "4501").pending is None
+    assert world.store().backlog_added(ORG, "4501") == added
+
+
 def test_a_second_escalation_is_told_from_the_first_by_its_inbox_date(world):
     def escalate(date):
         world.sentry.issues["4501"].update(
