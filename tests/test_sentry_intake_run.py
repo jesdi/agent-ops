@@ -7,7 +7,7 @@ import pytest
 from dispatcher.sentry_client import SentryError
 from dispatcher.sentry_store import Store
 from tests.test_sentry_intake_run_acceptance import (
-    FRONT, NOW, ORG, Client, World, bug_all, ignore_all)
+    BACK, FRONT, NOW, ORG, Client, World, bug_all, ignore_all)
 
 
 def test_a_deleted_backlog_issue_is_dropped_not_a_failure(tmp_path):
@@ -132,3 +132,21 @@ def test_a_pending_archive_spares_the_issue_its_own_was_merged_into(
     world.run()
     assert world.sentry.written == []
     assert list(Store(str(world.state)).pending(ORG, FRONT)) == []
+
+
+@pytest.mark.parametrize("failure", ["list", "bad-verdict-file"])
+def test_a_failed_sentry_project_stops_the_pending_writes_of_its_project(tmp_path, failure):
+    world = World(tmp_path, slugs=(FRONT, BACK))
+    world.leave_pending("4501")
+    world.github.fail_create = world.github.fail_comment = False
+    world.sentry.fail.clear()
+    written, created = list(world.sentry.written), list(world.github.created)
+    world.sentry.add("4601", slug=BACK)
+    if failure == "list":
+        world.sentry.fail[("list_issues", BACK)] = 500
+    world.verdicts = lambda session: "{not json"
+    world.run()
+
+    assert world.sentry.written == written and world.github.created == created
+    assert list(Store(str(world.state)).pending(ORG, FRONT)) == ["4501"]
+    assert BACK in world.report("pe")

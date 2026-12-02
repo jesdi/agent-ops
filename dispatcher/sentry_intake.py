@@ -1,9 +1,9 @@
-"""One Sentry intake run over every project with a `sentry:` block: finish
-pending writes, list and prefetch, let a restricted session judge, then apply.
+"""One Sentry intake run over every project with a `sentry:` block: list and
+prefetch, let a restricted session judge, then finish pending writes and apply.
 
 The session sees one fresh directory and a read-only Sentry token. What apply
 trusts (the prefetched ids) stays in this process's memory. A failure in any
-Sentry project of an agent-ops project stops that project's new verdicts."""
+Sentry project of an agent-ops project stops every write of that project."""
 from __future__ import annotations
 
 import fcntl
@@ -262,10 +262,7 @@ def _context(intake: _Intake, org: str, slug: str, repository: Repository,
 def _resume(intake: _Intake, org: str, mapped: dict, reader,
             report: sentry_apply.Report) -> None:
     for slug, repository in mapped.items():
-        pending = list(intake.store.pending(org, slug))
-        if pending:
-            # The writes use the other token: a refused read token stops them here.
-            find_issue(reader, org, pending[0])
+        if any(intake.store.pending(org, slug)):
             _merge(report, sentry_apply.resume(
                 _context(intake, org, slug, repository), _writer(intake, reader),
                 intake.edges.github, intake.store))
@@ -277,11 +274,12 @@ def _intake_project(intake: _Intake, org: str, mapped: dict,
     repos = [r.repo for r in mapped.values()]
     _use_app(intake, access, repos)
     reader = _client(intake, "SENTRY_READ_TOKEN")
-    _resume(intake, org, mapped, reader, report)
-    # Every Sentry project is judged before any verdict is applied.
+    # Every Sentry project is listed and judged, with the read token, before
+    # any write: a failure in one stops the pending writes too.
     judged = [_judge(intake, reader, org, slug, repository)
               for slug, repository in mapped.items()]
     _use_app(intake, access, repos)   # the sessions may have outlived the tokens
+    _resume(intake, org, mapped, reader, report)
     for context, verdicts in filter(None, judged):
         _merge(report, sentry_apply.apply(context, verdicts, _writer(intake, reader),
                                           intake.edges.github, intake.store))
@@ -333,7 +331,7 @@ def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:
     """The most frequent eligible issues, up to CAP. Every eligible one is in
     the backlog until its verdict is applied; the others leave it."""
     backlog = intake.store.backlog(org, slug)
-    # Still pending after the resume: judging it again would change nothing.
+    # Pending: its attempt is finished first, so a new verdict can't post twice.
     unfinished = set(intake.store.pending(org, slug))
     ready = {}
     for issue_id, issue in _candidates(reader, org, slug, backlog).items():
