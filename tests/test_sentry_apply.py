@@ -472,3 +472,14 @@ def test_repo_issue_reads_one_issue_and_knows_a_missing_one(monkeypatch):
     assert gh.repo_issue("o/r", 9) is None
     with pytest.raises(subprocess.CalledProcessError):
         gh.repo_issue("o/r", 8)
+
+
+def test_repo_issue_raises_a_network_error_that_names_404(monkeypatch):
+    def fake_run(args, cwd=None, env=None):
+        raise subprocess.CalledProcessError(1, args, stderr=(
+            'Get "https://api.github.com/repos/o/r/issues/404": dial tcp:'
+            ' connect: connection refused'))
+
+    monkeypatch.setattr(github, "_run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        github.GitHubClient().repo_issue("o/r", 404)

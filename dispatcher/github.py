@@ -26,6 +26,9 @@ def _run(args: list[str], cwd: str | None = None,
 
 
 _project_env = board.project_env
+# How `gh api` ends its error line for GitHub's own 404 answer, as in
+# "gh: Not Found (HTTP 404)". A network error can name a path with 404 in it.
+_NOT_FOUND = re.compile(r"^gh: .*\(HTTP 404\)$", re.MULTILINE)
 
 
 def _board_gh(args: list[str]) -> str:
@@ -193,7 +196,7 @@ class GitHubClient:
         try:
             issue = json.loads(self._host(repo, ["gh", "api", f"repos/{repo}/issues/{number}"]))
         except subprocess.CalledProcessError as e:
-            if "404" in (e.stderr or ""):
+            if _NOT_FOUND.search(e.stderr or ""):
                 return None
             raise
         return {"number": issue["number"], "state": issue["state"].upper(),
