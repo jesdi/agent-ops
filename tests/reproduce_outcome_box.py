@@ -167,7 +167,13 @@ class RBox(Box):
         commit(self.origin, "tracked.txt", "base\n")
         git(self.origin, "add", ".gitignore")
         git(self.origin, "commit", "-m", "ignore")
-        git(tmp_path, "clone", str(self.origin), str(self.clone))
+        # The clone's origin is the repository's GitHub URL, which a global-scope
+        # insteadOf (a session cannot write it) maps to the local origin.
+        self.url = f"https://github.com/{repo.repo}.git"
+        gitconfig = tmp_path / "gitconfig"
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+        git(tmp_path, "config", "--global", f"url.{self.origin}.insteadOf", self.url)
+        git(tmp_path, "clone", self.url, str(self.clone))
         monkeypatch.setattr(claiming, "create_workspace", workspace.create_workspace)
         self.gh = RGH(self, [Candidate(ISSUE, f"t{ISSUE}", f"u{ISSUE}", labels=labels)])
         self.app = RApp(self, lambda: self.now)
