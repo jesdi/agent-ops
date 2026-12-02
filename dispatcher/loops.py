@@ -231,6 +231,7 @@ class Retry(Enum):
     SPEC_SIGNAL = "spec-signal"     # no configured track, or `awaiting-review`
     PLAN_TICKETS = "plan-tickets"   # the ticket set failed its mechanical check
     PLAN_SIGNAL = "plan-signal"     # a `done` nobody approved, an unknown track
+    REPRODUCE_SIGNAL = "reproduce-signal"   # no or an unknown outcome, a bad comment file
 
 
 # Private mapping: retry kind → (TaskState counter field, retries allowed).
@@ -241,6 +242,7 @@ _RETRY_BUDGET: dict[Retry, tuple[str, int]] = {
     Retry.SPEC_SIGNAL: ("spec_retries", 1),
     Retry.PLAN_TICKETS: ("plan_retries", 1),
     Retry.PLAN_SIGNAL: ("plan_slips", 1),
+    Retry.REPRODUCE_SIGNAL: ("reproduce_retries", 1),
 }
 
 

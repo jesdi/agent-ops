@@ -6,7 +6,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Iterator
 
@@ -89,6 +89,8 @@ def _ranked_again(cfg: Config, deps: Deps, by_issue: dict, repository: Repositor
     if _rank_rejected(cfg.state_dir, task):
         return False
     this_pass = bool(pass_started) and task.updated_at >= pass_started
+    if task.stage is Stage.REPRODUCE:   # a wake reads the outcome label a crashed run published
+        task = replace(task, labels=cand.labels)
     turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
     outcome = _apply(turn, task, Event(EventType.CANDIDATE_RANKED, Ranked(this_pass)))
     if isinstance(outcome, Reject):

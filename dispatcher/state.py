@@ -136,6 +136,7 @@ class TaskState:
     spec_retries: int = 0                # in-session spec-signal retries used (bad/missing track, awaiting-review)
     plan_retries: int = 0                # in-session plan-format retries used
     plan_slips: int = 0                  # in-session plan-signal retries used (unapproved done, bad track)
+    reproduce_retries: int = 0           # in-session reproduce-signal retries used (bad outcome or comment)
     # Plan gate: respawns of a dead session plus review rounds started since
     # the operator last acted. Owned by dispatcher/loops.py (gate_fields
     # counts, reset on an operator wake, UNATTENDED_ROUND_LIMIT caps).
@@ -276,6 +277,9 @@ class StageSignal:
     # Plan ready report: the question blocks the session counted in its
     # review page. None = missing or not a non-negative integer.
     open_questions: int | None = None
+    # Reproduce done report: `reproduced` or `not-reproduced`. Any string is
+    # read: the checks name a bad value, so it never makes the signal unreadable.
+    outcome: str = ""
 
 
 # The "waiting for a free slot" marker, wake-blocked-<repository>-<issue> in
@@ -640,6 +644,7 @@ def stage_signal(d: dict) -> StageSignal | None:
             round=_signal_int(d, "round"),
             track=str(d.get("track", "") or ""),
             open_questions=_open_questions(d.get("open_questions")),
+            outcome=str(d.get("outcome", "") or ""),
         )
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError,
             OverflowError):

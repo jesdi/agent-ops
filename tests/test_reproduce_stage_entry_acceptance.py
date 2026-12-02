@@ -268,14 +268,15 @@ def test_a_failed_reproduce_task_retries_as_reproduce_with_read_only_tokens(
 
 def test_a_launch_of_another_stage_mints_a_new_write_token_and_restores_the_signing_key(
         tmp_path, monkeypatch):
-    b = box(tmp_path, monkeypatch, (655, SENTRY))
-    b.run()
+    # Exercise the actual reproduce -> spec handover, including its reset on real Git,
+    # rather than saving a synthetic spec task that bypasses the outcome actions.
+    from tests.reproduce_outcome_box import box as outcome_box
+    b = outcome_box(tmp_path, monkeypatch)
     assert stage(b, 655) == "reproduce"
     [first] = b.sessions.of(655)
     assert b.app.reads_only(first["token"])         # still valid for 60 minutes
     b.sessions.alive_set.clear()
-    save(b.cfg.state_dir, dc_replace(b.task(655), stage=Stage.SPEC,
-                                     status=Status(Kind.WAKING, cause=Cause.NEXT_STAGE)))
+    b.report()
     b.run()
     [spec] = [x for x in b.sessions.of(655) if x is not first]
     assert spec["token"] != first["token"]

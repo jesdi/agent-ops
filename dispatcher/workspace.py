@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -84,6 +85,21 @@ def write_worktree_file(root: str | Path, subdir: str, name: str,
             with suppress(OSError):
                 os.unlink(tmp, dir_fd=dfd)
             raise
+
+
+def unlink_symlinked_agent(wt: str | Path) -> None:
+    """A symlink at <wt>/.agent is removed itself, never followed. A directory
+    inside the worktree (never under `.git`) that it pointed to takes its place;
+    otherwise the next write makes a real directory. A real directory or nothing
+    is left alone."""
+    agent = Path(wt) / ".agent"
+    if not agent.is_symlink():
+        return
+    root, target = Path(wt).resolve(), agent.resolve()
+    agent.unlink()
+    inside = target != root and target.is_relative_to(root)
+    if inside and target.is_dir() and ".git" not in target.relative_to(root).parts:
+        target.rename(agent)
 
 
 def remove_worktree_file(root: str | Path, subdir: str, name: str) -> None:
@@ -521,3 +537,84 @@ def remove_workspace(repository: Repository, wt: str, branch: str,
         _sh(["git", "branch", "-D", branch], cwd=repository.clone_path)
     except (OSError, subprocess.SubprocessError):
         pass  # already gone, or never created locally
+
+
+class ResetError(RuntimeError):
+    """The worktree could not be reset to its base; nothing past the failed check
+    or fetch was changed."""
+
+
+# Keys of the repository's own config that make git run a command, or go somewhere
+# the dispatcher did not name, on a fetch or a reset: a session that set one is refused.
+_UNSAFE_KEYS = re.compile(
+    r"^(core\.(sshcommand|gitproxy|askpass|worktree|pager|editor|attributesfile|alternaterefscommand)"
+    r"|credential\..*|protocol\..*|url\..*\.(push)?insteadof|remote\..*\.(proxy|uploadpack|receivepack|"
+    r"vcs)|http\..*|include(if\..*)?\.path|diff\.external|alias\..*)$")
+
+
+def _quiet_git(wt: str, env: dict | None, *args: str, cwd: str | None = None) -> str:
+    """One git call whose output is returned, on a repository whose metadata a
+    session could write: no hook runs, no fsmonitor command, no content filter of
+    the repository's config (each one's smudge, clean and process are emptied),
+    and a repository config that makes git run a command or go elsewhere
+    (_UNSAFE_KEYS) is refused."""
+    cwd = cwd or wt
+    # Only the repository's own config can have been written by the session; read
+    # where the command runs, and in the worktree, whose own config also applies.
+    keys: set[str] = set()
+    raw: set[str] = set()   # the keys as written: a filter's name is case-sensitive
+    for where in {wt, cwd}:
+        probe = subprocess.run(["git", "config", "-z", "--show-scope", "--list"], cwd=where,
+                               capture_output=True, text=True, timeout=60, env=env)
+        if probe.returncode != 0:
+            raise ResetError(f"the repository config cannot be read: {probe.stderr.strip()[:200]}")
+        tokens = probe.stdout.split("\0")[:-1]   # scope NUL key LF value NUL, repeated
+        if len(tokens) % 2:
+            raise ResetError("the repository config could not be parsed")
+        for scope, entry in zip(tokens[::2], tokens[1::2]):
+            if scope in ("local", "worktree"):
+                raw.add(entry.split("\n", 1)[0])
+                keys.add(entry.split("\n", 1)[0].lower())
+    unsafe = sorted(k for k in keys if _UNSAFE_KEYS.match(k))
+    if unsafe:
+        raise ResetError(f"the repository config sets {', '.join(unsafe)}; refusing to run git")
+    drivers = {k.split(".", 1)[1].rsplit(".", 1)[0] for k in raw if k.lower().startswith("filter.")}
+    if any("=" in d for d in drivers):
+        raise ResetError("a filter name in the repository config cannot be overridden; refusing to run git")
+    off = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+           "-c", "protocol.ext.allow=never"]
+    for d in sorted(drivers):
+        off += ["-c", f"filter.{d}.smudge=", "-c", f"filter.{d}.clean=",
+                "-c", f"filter.{d}.process=", "-c", f"filter.{d}.required=false"]
+    try:
+        done = subprocess.run(["git", *off, *args], cwd=cwd, capture_output=True, text=True,
+                              timeout=300, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ResetError(f"git {args[0]} could not run: {exc}") from exc
+    if done.returncode != 0:
+        raise ResetError(f"git {' '.join(args[:2])} failed: {done.stderr.strip()[:300]}")
+    return done.stdout.strip()
+
+
+def reset_to_base(repository: Repository, wt: str, branch: str, base: str,
+                  auth: host_auth.HostAuth = host_auth.STORED) -> None:
+    """Put the task's worktree on the freshly fetched origin/<base>, on its own
+    branch, with every tracked and untracked change gone except under `.agent/`
+    and what git ignores (setup output such as `.venv` is never reinstalled, so
+    no `-x`; two `-f` also remove nested Git directories). Every check and the
+    fetch come before the first change: a worktree on another branch, or a failed
+    fetch, leaves it as it was. Raises ResetError."""
+    env = auth.env(repository.repo)
+    if not (Path(wt) / ".git").is_file():
+        raise ResetError(f"{wt} is not a git worktree")
+    head = _quiet_git(wt, env, "rev-parse", "--abbrev-ref", "HEAD")
+    if head != branch:
+        raise ResetError(f"the worktree is on {head!r}, not on {branch!r}")
+    ref = f"refs/remotes/origin/{base}"
+    _quiet_git(wt, env, "fetch", "origin", f"+refs/heads/{base}:{ref}",
+               cwd=repository.clone_path)
+    tip = _quiet_git(wt, env, "rev-parse", "--verify", ref)
+    _quiet_git(wt, env, "reset", "--hard", tip)
+    _quiet_git(wt, env, "clean", "-ffd", "--", ".", ":(exclude).agent")
+    if _quiet_git(wt, env, "rev-parse", "HEAD") != tip:
+        raise ResetError("the worktree is not on the base after its reset")

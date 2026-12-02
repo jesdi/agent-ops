@@ -11,6 +11,7 @@ from typing import Callable, Mapping, NamedTuple
 
 from dispatcher.artifacts import REVIEW_PAGE, CheckResult, PlanRevision
 from dispatcher.loops import Decision, ResetCause, Retry
+from dispatcher.reproduction import REPRODUCED, Reproduction
 from dispatcher.loops import Outcome as Rounds
 from dispatcher.state import Stage, StageSignal, TaskState, operator_request
 from dispatcher.status import Cause, FailReason, HumanReason, Kind, Status, occupies
@@ -110,6 +111,7 @@ class Report:
     launches: tuple[Admission, ...]  # the launches the report's rule may start
     login: str                       # the pane is at a login prompt: its URL
     moved_on: bool                   # herdr sees the poked session working again
+    reproduction: Reproduction | None = None   # a reproduce `done`, checked
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,10 @@ class Woken:
     """resume-admitted."""
     blocked: str              # why the launch cannot start now; "" when it can
     reproduce: bool = False   # a claim held back before its first launch enters reproduce
+    # A reproduce task wakes with its outcome reported or saved: finish it. And one
+    # whose issue already carries an outcome label with nothing saved: park it.
+    finish: Reproduction | None = None
+    published: bool = False
 
 
 @dataclass(frozen=True)
@@ -286,6 +292,27 @@ class RespawnStage:
     `tickets`: the checked ticket set an implement start records."""
     stage: Stage
     tickets: int = 0
+
+
+@dataclass(frozen=True)
+class SaveOutcome:
+    """Save the reproduce outcome the event carries, before anything is published."""
+
+
+@dataclass(frozen=True)
+class PublishOutcome:
+    """The saved outcome's comment and label on the issue, each step once."""
+
+
+@dataclass(frozen=True)
+class ResetWorktree:
+    """The worktree back on the fetched base, the session's changes gone."""
+
+
+@dataclass(frozen=True)
+class WriteToken:
+    """The write token of `stage`'s launch, asked after the steps before it."""
+    stage: Stage
 
 
 @dataclass(frozen=True)
@@ -429,7 +456,7 @@ class ClearTurnMarkers:
 
 
 Action = (AcquireSlot | ReleaseSlot | EndSession | ContinueSession | RespawnStage
-          | SpawnAddressReview | WakeBlocked | SetResumeOverride | ResetRounds | ReleaseCard
+          | SaveOutcome | PublishOutcome | ResetWorktree | WriteToken | SpawnAddressReview | WakeBlocked | SetResumeOverride | ResetRounds | ReleaseCard
           | CancelIssue | FinishMerged | SweepTombstone | Flush | TypeLoginCode | Notify
           | RetryStage | PublishSpec | ApplyRound | Poke | EndPokeStretch
           | RecordBackgroundWait | ReportCrash | ReportTaskCrash | MarkAsked | EnterGate
@@ -484,6 +511,19 @@ def respawns(f: Facts) -> bool:
     stage that follows implement."""
     origin = f.status.origin
     return origin is None or origin.kind is Kind.FAILED
+
+
+def finishes_reproduced(f: Facts) -> bool:
+    finish = f.event.detail.finish
+    return finish is not None and finish.outcome == REPRODUCED
+
+
+def finishes_not_reproduced(f: Facts) -> bool:
+    return f.event.detail.finish is not None and not finishes_reproduced(f)
+
+
+def published_unsaved(f: Facts) -> bool:
+    return f.event.detail.published
 
 
 def loop_exhausted(f: Facts) -> bool:
@@ -574,6 +614,14 @@ def _wake_blocked(f: Facts) -> WakeBlocked:
 def _resume_override(f: Facts) -> SetResumeOverride:
     choice = f.event.detail
     return SetResumeOverride(choice.model, choice.bypass_usage, choice.text)
+
+
+def _not_reproduced_question(f: Facts) -> Notify:
+    return Notify("parked_question", NOT_REPRODUCED_NOTE)
+
+
+def _published_question(f: Facts) -> Notify:
+    return Notify("parked_question", PUBLISHED_UNSAVED_NOTE)
 
 
 def _login_code(f: Facts) -> TypeLoginCode:
@@ -789,6 +837,30 @@ def _spec_done(f: Facts) -> Transition | Ignore:
                       Transition(Status(Kind.RUNNING), Stage.PLAN, (RespawnStage(Stage.PLAN),)))
 
 
+NOT_REPRODUCED_NOTE = ("the reproduce session could not reproduce the bug; its outcome is "
+                       "saved and nothing is published until the operator decides")
+PUBLISHED_UNSAVED_NOTE = ("the issue already carries a reproduce outcome label and no "
+                          "outcome of this attempt is saved; reproduce does not run again")
+# What finishing a reproduced outcome does, in this order: the session ends, the outcome
+# is saved, published, the worktree reset, and only then the write token and spec.
+FINISH_REPRODUCED = (EndSession(), SaveOutcome(), PublishOutcome(), ResetWorktree(),
+                     WriteToken(Stage.SPEC), RespawnStage(Stage.SPEC))
+
+
+def _reproduce_done(f: Facts) -> Transition | Ignore:
+    """A reproduce session's `done`: an invalid report is retried once; a
+    `reproduced` outcome goes on to spec once spec is admitted; `not-reproduced`
+    is saved and parks the task until ticket 07."""
+    found = _report(f).reproduction
+    if found is None or not found.ok:
+        return _bounce(f, Retry.REPRODUCE_SIGNAL,
+                       found.reason if found else "no reproduce report was read")
+    if found.outcome != REPRODUCED:
+        return _asking(f, HumanReason.OPERATOR, NOT_REPRODUCED_NOTE, SaveOutcome())
+    return _launching(f, Stage.SPEC,
+                      Transition(Status(Kind.RUNNING), Stage.SPEC, FINISH_REPRODUCED))
+
+
 def _implement_done(f: Facts) -> Transition | Ignore:
     """Review follows implement; a denied launch waits as waking(next-stage)."""
     return _launching(f, Stage.REVIEW,
@@ -806,7 +878,7 @@ def _pr_opened(template: str) -> Callable[[Facts], Transition]:
 
 
 _DONE: dict[Stage, Callable[[Facts], Transition | Ignore]] = {
-    Stage.SPEC: _spec_done, Stage.PLAN: _plan_done, Stage.IMPLEMENT: _implement_done,
+    Stage.REPRODUCE: _reproduce_done, Stage.SPEC: _spec_done, Stage.PLAN: _plan_done, Stage.IMPLEMENT: _implement_done,
     Stage.REVIEW: _pr_opened("pr_opened"), Stage.ADDRESS_REVIEW: _pr_opened("pr_updated")}
 
 
@@ -1106,6 +1178,14 @@ TABLE: tuple[Row, ...] = _complete([
     # resume-admitted: the launch mode (requirement 11).
     Row(K.WAKING, E.RESUME_ADMITTED, K.WAKING, guard=launch_blocked, build=_stay,
         derive=(_wake_blocked,)),
+    Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, guard=finishes_reproduced,
+        move=(Stage.REPRODUCE, Stage.SPEC), actions=FINISH_REPRODUCED),
+    Row(K.WAKING, E.RESUME_ADMITTED, K.PARKED_HUMAN, guard=finishes_not_reproduced,
+        build=_human(HumanReason.OPERATOR, NOT_REPRODUCED_NOTE),
+        actions=(SaveOutcome(),), derive=(_not_reproduced_question,)),
+    Row(K.WAKING, E.RESUME_ADMITTED, K.PARKED_HUMAN, guard=published_unsaved,
+        build=_human(HumanReason.OPERATOR, PUBLISHED_UNSAVED_NOTE),
+        derive=(_published_question,)),
     Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, move=(Stage.PR_OPEN, Stage.ADDRESS_REVIEW),
         actions=(SpawnAddressReview(),)),
     Row(K.WAKING, E.RESUME_ADMITTED, K.RUNNING, guard=enters_reproduce,

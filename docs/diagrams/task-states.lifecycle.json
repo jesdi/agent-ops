@@ -388,6 +388,7 @@
       "title": "Transition conditions",
       "items": [
         "Claim (queued, then spec, or reproduce for an unreproduced sentry-source bug, in the same pass): capacity, max_open and usage admission allow it",
+        "Reproduce done: a valid outcome and .agent/reproduction.md are saved and published; reproduced starts spec on the fresh base, not-reproduced parks until the operator decides",
         "Spec done: spec.md passes check_spec and the track is valid",
         "Ready: tickets checked, spec folder published; approved: operator approval only",
         "Gate skipped: gate-free track, nothing asked, 0 open questions",

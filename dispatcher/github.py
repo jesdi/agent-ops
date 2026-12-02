@@ -337,6 +337,17 @@ class GitHubClient:
         self._host(repository.repo, ["gh", "issue", "edit", str(issue),
               "--repo", repository.repo, "--add-label", label])
 
+    def remove_label(self, repository: Repository, issue: int, label: str) -> None:
+        if self.dry_run:
+            print(f"[dry-run] remove_label #{issue} -{label}")
+            return
+        self._host(repository.repo, ["gh", "issue", "edit", str(issue),
+              "--repo", repository.repo, "--remove-label", label])
+
+    def find_comment(self, repository: Repository, issue: int, marker: str) -> str | None:
+        """The body of the first comment of the issue that contains `marker`."""
+        return next((b for b in self.comments(repository.repo, issue) if marker in b), None)
+
     def comment(self, repository: Repository, issue: int, body: str) -> None:
         if self.dry_run:
             print(f"[dry-run] comment #{issue}: {body}")
