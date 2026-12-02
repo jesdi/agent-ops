@@ -150,11 +150,56 @@ def test_a_lagging_re_read_does_not_create_twice(world):
         return [] if len(reads) == 2 else read(repo)   # the re-read lags
 
     world.github.repo_issues = repo_issues
+    assert world.apply(verdict("bug")).pending == []   # fetched by number instead
+    assert len(world.github.created()) == 1
+    assert world.store().record(ORG, "4501").filed == 700
+
+
+def hide_from_listing(world, number):
+    """The listing lags: it never shows `number`."""
+    read = world.github.repo_issues
+    world.github.repo_issues = lambda repo: [
+        i for i in read(repo) if i["number"] != number]
+
+
+def test_a_create_the_listing_misses_twice_is_not_repeated(world):
+    hide_from_listing(world, 700)
+    fetch = world.github.repo_issue
+
+    def flaky(repo, number):   # the first confirmation fails as well
+        world.github.repo_issue = fetch
+        raise subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502")
+
+    world.github.repo_issue = flaky
     assert world.apply(verdict("bug")).pending
-    assert world.store().record(ORG, "4501").filed is None
     assert world.resume().pending == []
     assert len(world.github.created()) == 1
     assert world.store().record(ORG, "4501").filed == 700
+
+
+def test_a_create_that_cannot_be_looked_up_stays_pending(world):
+    hide_from_listing(world, 700)
+
+    def failing(repo, number):
+        raise subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502")
+
+    world.github.repo_issue = failing
+    assert world.apply(verdict("bug")).pending
+    assert world.resume().pending
+    assert len(world.github.created()) == 1 and world.sentry.log == []
+    assert world.store().record(ORG, "4501").pending.created == 700
+
+
+def test_a_created_number_that_is_another_issue_is_never_created_again(world):
+    world.github.noop.add("create_issue")
+    world.github.existing(700, labels=("bug",), body="someone else's")
+    hide_from_listing(world, 700)   # only a fetch by number finds it
+    report = world.apply(verdict("bug"))
+    (line,) = report.pending
+    assert "700" in line
+    world.github.noop.clear()
+    assert world.resume().pending
+    assert len(world.github.created()) == 1 and world.sentry.log == []
 
 
 def test_a_created_issue_without_its_labels_stays_pending(world):
@@ -404,3 +449,26 @@ def test_a_crash_while_closing_does_not_post_twice(world):
     assert len(world.sentry.texts["4501"]) == 1
     assert world.store().backlog_added(ORG, "4501") is None
     assert world.store().record(ORG, "4501").pending is None
+
+
+def test_repo_issue_reads_one_issue_and_knows_a_missing_one(monkeypatch):
+    calls = []
+
+    def fake_run(args, cwd=None, env=None):
+        calls.append(args)
+        if args[-1].endswith("/9"):
+            raise subprocess.CalledProcessError(
+                1, args, stderr="gh: Not Found (HTTP 404)")
+        if args[-1].endswith("/8"):
+            raise subprocess.CalledProcessError(1, args, stderr="gh: HTTP 502")
+        return json.dumps({"number": 7, "state": "closed", "body": None,
+                           "labels": [{"name": "bug"}]})
+
+    monkeypatch.setattr(github, "_run", fake_run)
+    gh = github.GitHubClient()
+    assert gh.repo_issue("o/r", 7) == {"number": 7, "state": "CLOSED", "body": "",
+                                       "labels": ["bug"]}
+    assert calls[0] == ["gh", "api", "repos/o/r/issues/7"]
+    assert gh.repo_issue("o/r", 9) is None
+    with pytest.raises(subprocess.CalledProcessError):
+        gh.repo_issue("o/r", 8)

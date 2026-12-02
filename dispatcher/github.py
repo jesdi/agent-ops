@@ -187,6 +187,19 @@ class GitHubClient:
         read with the stored auth."""
         return board.repo_issues(repo, self._gh.repo(repo))
 
+    def repo_issue(self, repo: str, number: int) -> dict | None:
+        """Issue `number` of `repo` as `repo_issues` lists it, read by number,
+        so no listing lag hides it; None only when GitHub answers 404."""
+        try:
+            issue = json.loads(self._host(repo, ["gh", "api", f"repos/{repo}/issues/{number}"]))
+        except subprocess.CalledProcessError as e:
+            if "404" in (e.stderr or ""):
+                return None
+            raise
+        return {"number": issue["number"], "state": issue["state"].upper(),
+                "body": issue.get("body") or "",
+                "labels": [label["name"] for label in issue["labels"]]}
+
     def comments(self, repo: str, number: int) -> list[str]:
         """The bodies of every comment on issue `number`."""
         pages = json.loads(self._host(repo, [

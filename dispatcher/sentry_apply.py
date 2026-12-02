@@ -258,19 +258,26 @@ def _create(job: _Job) -> int:
         job.repo, f"Sentry error {job.pending.short}", body, labels=LABELS)
 
 
+def _fetch(job: _Job, issues: dict[int, dict], number: int) -> dict | None:
+    """The issue, from the listing or, as a listing can lag, by number."""
+    return issues.get(number) or job.github.repo_issue(job.repo, number)
+
+
 def _confirmed_create(job: _Job, issues: dict[int, dict]) -> int:
     """File the issue, or take up the one this attempt already created, and
     return its number once a re-read shows it with its labels and marker. The
-    number is saved first, so a listed one is never created again."""
+    number is saved first, and created again only once GitHub says no such
+    issue exists."""
     number = job.pending.created
-    if number is None or number not in issues:
+    issue = None if number is None else _fetch(job, issues, number)
+    if issue is None:
         number = job.pending.created = _create(job)
         job.save()
-        issues = _by_number(job)
-    issue = issues.get(number)
-    if not (issue and _has_labels(issue, *LABELS) and _carries_marker(job, issue)):
-        raise Unconfirmed(
-            f"{_url(job.repo, number)} is not there with its labels and marker")
+        issue = _fetch(job, _by_number(job), number)
+    if issue is None:
+        raise Unconfirmed(f"{_url(job.repo, number)} is not there")
+    if not (_has_labels(issue, *LABELS) and _carries_marker(job, issue)):
+        raise Unconfirmed(f"{_url(job.repo, number)} is there without its labels and marker")
     return number
 
 

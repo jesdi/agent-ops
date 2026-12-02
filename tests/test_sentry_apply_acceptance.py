@@ -174,6 +174,11 @@ class FakeGitHub(Writes):
             raise RuntimeError("gh: HTTP 502")
         return copy.deepcopy(list(self.issues.values()))
 
+    def repo_issue(self, repo, number):
+        assert repo == REPO
+        issue = self.issues.get(number)
+        return copy.deepcopy(issue) if issue else None
+
     def create_issue(self, repo, title, body, labels=()):
         assert repo == REPO
 
