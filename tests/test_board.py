@@ -249,3 +249,24 @@ def test_repair_reports_a_refused_write_and_continues():
                     fail_mutations=True)
     lines = brd.repair()
     assert len(lines) == 2 and all("NOT repaired" in l for l in lines)
+
+
+def test_closed_issues_reads_every_page_of_not_reproduced_issues():
+    calls = []
+
+    def node(number, body):
+        return {"number": number, "title": f"t{number}", "url": f"u{number}", "body": body,
+                "stateReason": "NOT_PLANNED", "closedAt": "2026-12-01T10:00:00Z",
+                "labels": {"nodes": [{"name": "not-reproduced"}]}}
+
+    def gh(args):
+        calls.append(args)
+        return json.dumps([{"data": {"repository": {"issues": {"nodes": [node(1, "b")]}}}},
+                           {"data": {"repository": {"issues": {"nodes": [node(2, None)]}}}}])
+
+    got = board.closed_issues("acme/app", gh)
+    assert [(i["number"], i["body"]) for i in got] == [(1, "b"), (2, "")]
+    assert got[0] == {"number": 1, "title": "t1", "url": "u1", "body": "b",
+                      "labels": ["not-reproduced"], "state_reason": "NOT_PLANNED",
+                      "closed_at": "2026-12-01T10:00:00Z"}
+    assert "--paginate" in calls[0] and "owner=acme" in calls[0] and "name=app" in calls[0]

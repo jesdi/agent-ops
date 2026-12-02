@@ -320,14 +320,19 @@ def _run_job_mode(args: argparse.Namespace, cfg: Config, deps: Deps) -> bool:
     elif args.triage_run:
         triage.guarded_sweep(cfg, deps)
     elif args.sentry:
-        _enqueue_sentry(cfg)
-        if not args.dry_run:
-            _send_sentry_digest(cfg, deps)
+        _sentry_mode(cfg, deps, args.dry_run)
     elif args.sentry_run:
         print(f"sentry intake: {sentry_intake.run_standalone(cfg, deps.github)}")
     else:
         return False
     return True
+
+
+def _sentry_mode(cfg: Config, deps: Deps, dry_run: bool) -> None:
+    """Queue the Sentry intake, then send the daily digest (never on a dry run)."""
+    _enqueue_sentry(cfg)
+    if not dry_run:
+        _send_sentry_digest(cfg, deps)
 
 
 def _run_mode(args: argparse.Namespace, boot: Config, cfg: Config, deps: Deps) -> None:
