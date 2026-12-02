@@ -2,7 +2,7 @@
 that `claims_paused` never touches. The locked capacity test for the sweep
 (tests/test_multi_project_capacity.py::test_triage_sweep_holds_one_unit_box_wide)
 goes through _claim_new, which is skipped whenever the sweep is running
-(triage.pending() is True while triage.running() is True) — so it passes
+(a running sweep always pauses claims) — so it passes
 even with a per-repository occupancy count, for a reason unrelated to capacity
 math. Resuming a woken task is not gated by claims_paused, so it is the seam
 that actually exercises "the held unit is subtracted from the box, not from

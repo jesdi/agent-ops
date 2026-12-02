@@ -17,7 +17,7 @@ def test_tick_forwards_the_1password_token_the_runner_mints_with(tmp_path, monke
     calls = []
     _herdr_fake_creating(monkeypatch, calls)
     triage.enqueue(tmp_path)
-    triage.tick(_sweep_cfg(tmp_path), FakeDeps(), "targets.yaml")
+    triage.tick(_sweep_cfg(tmp_path), FakeDeps(), "targets.yaml", free=1)
     create = next(c for c in calls if c[:2] == ["tab", "create"])
     assert [create[i + 1] for i, a in enumerate(create) if a == "--env"] == [
         "OP_SERVICE_ACCOUNT_TOKEN=ops_secret"]

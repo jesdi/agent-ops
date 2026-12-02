@@ -13,7 +13,7 @@ from tests.test_onboard import (
     NO_CI_RUN, FakeSh, add, box, gh_repo, infra_routes, infra_token, intent, record,
     run, scratch, state, step)
 
-TAXONOMY = {"inbox", "bug", "enhancement", "documentation", "question", "frontend",
+TAXONOMY = {"sentry-source", "reproduced", "not-reproduced", "inbox", "bug", "enhancement", "documentation", "question", "frontend",
             "backend", "infra", "ci", "security", "performance", "testing",
             "dependencies", "auto", "human-required", "spec-ready"}
 

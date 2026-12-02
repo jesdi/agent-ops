@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from dispatcher import herdr, triage
+from dispatcher import herdr, runners, triage
 from dispatcher.config import Board, Config, Project, Repository
 from dispatcher.models import parse_policy
 from dispatcher.triage_apply import ApplyResult
@@ -123,40 +123,26 @@ def _repository(name, repo):
 def test_enqueue_writes_request(tmp_path, monkeypatch):
     monkeypatch.setattr(triage, "running", lambda: False)
     assert triage.enqueue(tmp_path) is True
-    assert triage.load_request(tmp_path) is not None
+    assert triage.REQUEST.pending(tmp_path)
 
 
 def test_enqueue_idempotent(tmp_path, monkeypatch):
     monkeypatch.setattr(triage, "running", lambda: False)
     triage.enqueue(tmp_path)
-    first = triage.load_request(tmp_path)
+    first = triage.REQUEST.requested_at(tmp_path)
     assert triage.enqueue(tmp_path) is False
-    assert triage.load_request(tmp_path) == first
+    assert triage.REQUEST.requested_at(tmp_path) == first
 
 
 def test_enqueue_noop_while_running(tmp_path, monkeypatch):
     monkeypatch.setattr(triage, "running", lambda: True)
     assert triage.enqueue(tmp_path) is False
-    assert triage.load_request(tmp_path) is None
+    assert not triage.REQUEST.pending(tmp_path)
 
 
 def test_clear_request_idempotent(tmp_path):
-    triage.clear_request(tmp_path)  # nothing to clear: no raise
-    assert triage.load_request(tmp_path) is None
-
-
-def test_expired():
-    assert triage.expired(
-        "2026-07-30T05:30:00+00:00", "2026-07-30T07:30:01+00:00") is True
-    assert triage.expired(
-        "2026-07-30T05:30:00+00:00", "2026-07-30T07:29:59+00:00") is False
-
-
-def test_expired_fails_closed_on_unparseable_timestamp():
-    # A corrupt request file must expire (tick then clears it), not raise out
-    # of every dispatcher pass.
-    assert triage.expired("x", "2026-07-30T07:30:01+00:00") is True
-    assert triage.expired("", "2026-07-30T07:30:01+00:00") is True
+    triage.REQUEST.clear(tmp_path)  # nothing to clear: no raise
+    assert not triage.REQUEST.pending(tmp_path)
 
 
 def test_tick_clears_corrupt_request_instead_of_raising(tmp_path, monkeypatch):
@@ -167,8 +153,8 @@ def test_tick_clears_corrupt_request_instead_of_raising(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(triage.subprocess, "run",
                         lambda args, **k: calls.append(args))
-    triage.tick(cfg, deps, "targets.yaml")  # no raise
-    assert triage.load_request(tmp_path) is None
+    triage.tick(cfg, deps, "targets.yaml", free=1)  # no raise
+    assert not triage.REQUEST.pending(tmp_path)
     assert calls == []
     assert deps.notifier.sent[0][1]["lines"] == [
         "skipped — no capacity within 2 h"]
@@ -213,16 +199,6 @@ def test_triage_repos_repositories_then_infra_deduped(tmp_path):
     assert triage.triage_repos(cfg3) == ["o/a", "o/b"]
 
 
-def test_pending(tmp_path, monkeypatch):
-    monkeypatch.setattr(triage, "running", lambda: False)
-    assert triage.pending(tmp_path) is False
-    triage.enqueue(tmp_path)
-    assert triage.pending(tmp_path) is True
-    triage.clear_request(tmp_path)
-    monkeypatch.setattr(triage, "running", lambda: True)
-    assert triage.pending(tmp_path) is True
-
-
 class SpyNotifier:
     def __init__(self):
         self.sent = []
@@ -264,7 +240,7 @@ def test_sweep_happy_path_advances_cursor_and_reports(tmp_path):
          patch.object(triage, "_run_session", return_value={"issues": []}), \
          patch.object(triage.triage_apply, "apply", return_value=RESULT):
         triage.run_sweep(cfg, deps)
-    assert triage.load_request(tmp_path) is None
+    assert not triage.REQUEST.pending(tmp_path)
     assert triage.load_cursors(tmp_path)["o/a"] != OLD
     [(template, ctx)] = deps.notifier.sent
     assert template == "triage_report"
@@ -605,7 +581,7 @@ def test_tick_noop_while_running(tmp_path, monkeypatch):
                         lambda *a, **k: launched.append(a))
     (tmp_path / triage.REQUEST_FILE).write_text(
         '{"requested_at": "2020-01-01T00:00:00+00:00"}')
-    triage.tick(cfg, deps, "targets.yaml")
+    triage.tick(cfg, deps, "targets.yaml", free=1)
     assert launched == [] and deps.notifier.sent == []
 
 
@@ -615,8 +591,8 @@ def test_tick_expired_clears_and_notifies(tmp_path, monkeypatch):
     monkeypatch.setattr(triage, "running", lambda: False)
     (tmp_path / triage.REQUEST_FILE).write_text(
         '{"requested_at": "2020-01-01T00:00:00+00:00"}')
-    triage.tick(cfg, deps, "targets.yaml")
-    assert triage.load_request(tmp_path) is None
+    triage.tick(cfg, deps, "targets.yaml", free=1)
+    assert not triage.REQUEST.pending(tmp_path)
     [(template, ctx)] = deps.notifier.sent
     assert template == "triage_report"
     assert ctx["lines"] == ["skipped — no capacity within 2 h"]
@@ -675,7 +651,7 @@ def test_tick_replaces_a_stale_idle_triage_tab(tmp_path, monkeypatch):
                               (("tab", "create"), 0, H_TAB_CREATED),
                               (("pane", "run"), 0, "")], calls)
     triage.enqueue(tmp_path)
-    triage.tick(cfg, FakeDeps(), "targets.yaml")
+    triage.tick(cfg, FakeDeps(), "targets.yaml", free=1)
     assert ["tab", "close", "w9:t2"] in calls
     close_i = calls.index(["tab", "close", "w9:t2"])
     create_i = next(i for i, c in enumerate(calls) if c[:2] == ["tab", "create"])
@@ -692,10 +668,10 @@ def test_tick_launches_runner_in_a_herdr_tab_when_capacity_free(tmp_path, monkey
     calls = []
     _herdr_fake_creating(monkeypatch, calls)
     triage.enqueue(tmp_path)
-    triage.tick(cfg, deps, "/etc/targets.yaml")
+    triage.tick(cfg, deps, "/etc/targets.yaml", free=1)
     create = next(c for c in calls if c[:2] == ["tab", "create"])
     assert create == ["tab", "create", "--workspace", "w9", "--label", "triage",
-                      "--cwd", triage._repo_dir(), "--no-focus"]
+                      "--cwd", runners.repo_dir(), "--no-focus"]
     run = next(c for c in calls if c[:2] == ["pane", "run"])
     assert run[2] == "w9:p2"
     assert "--triage-run" in run[3]
@@ -705,7 +681,7 @@ def test_tick_launches_runner_in_a_herdr_tab_when_capacity_free(tmp_path, monkey
     # own), or running() would read the finished sweep as still running.
     assert run[3].endswith("; exit")
     # request stays until the runner consumes it → claims stay paused
-    assert triage.load_request(tmp_path) is not None
+    assert triage.REQUEST.pending(tmp_path)
 
 
 def test_tick_creates_the_system_workspace_on_first_use(tmp_path, monkeypatch):
@@ -714,9 +690,9 @@ def test_tick_creates_the_system_workspace_on_first_use(tmp_path, monkeypatch):
     calls = []
     _herdr_fake_creating(monkeypatch, calls, workspace=H_NO_WS)
     triage.enqueue(tmp_path)
-    triage.tick(cfg, FakeDeps(), "targets.yaml")
+    triage.tick(cfg, FakeDeps(), "targets.yaml", free=1)
     assert ["workspace", "create", "--label", "agent-ops", "--cwd",
-            triage._repo_dir(), "--no-focus"] in calls
+            runners.repo_dir(), "--no-focus"] in calls
 
 
 def test_tick_forwards_dispatcher_env_to_the_runner(tmp_path, monkeypatch):
@@ -731,7 +707,7 @@ def test_tick_forwards_dispatcher_env_to_the_runner(tmp_path, monkeypatch):
     calls = []
     _herdr_fake_creating(monkeypatch, calls)
     triage.enqueue(tmp_path)
-    triage.tick(cfg, FakeDeps(), "targets.yaml")
+    triage.tick(cfg, FakeDeps(), "targets.yaml", free=1)
     create = next(c for c in calls if c[:2] == ["tab", "create"])
     env = [create[i + 1] for i, a in enumerate(create) if a == "--env"]
     assert env == ["TELEGRAM_BOT_TOKEN=tok", "TELEGRAM_CHAT_ID=42",
@@ -748,7 +724,7 @@ def test_tick_launch_omits_unset_env_vars(tmp_path, monkeypatch):
     calls = []
     _herdr_fake_creating(monkeypatch, calls)
     triage.enqueue(tmp_path)
-    triage.tick(cfg, deps, "targets.yaml")  # no crash on the unset ones
+    triage.tick(cfg, deps, "targets.yaml", free=1)  # no crash on the unset ones
     create = next(c for c in calls if c[:2] == ["tab", "create"])
     assert [create[i + 1] for i, a in enumerate(create) if a == "--env"] == [
         "TELEGRAM_BOT_TOKEN=tok"]
@@ -760,8 +736,8 @@ def test_tick_launch_failure_clears_and_notifies(tmp_path, monkeypatch):
     monkeypatch.setattr(triage, "running", lambda: False)
     _herdr_fake(monkeypatch, [])  # herdr server down: nothing can be created
     triage.enqueue(tmp_path)
-    triage.tick(cfg, deps, "targets.yaml")
-    assert triage.load_request(tmp_path) is None
+    triage.tick(cfg, deps, "targets.yaml", free=1)
+    assert not triage.REQUEST.pending(tmp_path)
     [(template, ctx)] = deps.notifier.sent
     assert template == "triage_report"
     assert ctx["lines"] == ["launch failed: herdr tab could not be created"]
@@ -773,27 +749,37 @@ def test_tick_pane_run_failure_clears_and_notifies(tmp_path, monkeypatch):
     monkeypatch.setattr(triage, "running", lambda: False)
     _herdr_fake_creating(monkeypatch, [], pane_run_ok=False)
     triage.enqueue(tmp_path)
-    triage.tick(cfg, deps, "targets.yaml")
-    assert triage.load_request(tmp_path) is None
+    triage.tick(cfg, deps, "targets.yaml", free=1)
+    assert not triage.REQUEST.pending(tmp_path)
     assert deps.notifier.sent[0][1]["lines"] == ["launch failed: herdr pane run failed"]
 
 
 def test_tick_waits_when_capacity_full(tmp_path, monkeypatch):
-    from dispatcher.state import Stage, TaskState, save
-    cfg = _sweep_cfg(tmp_path)  # capacity=2
     deps = FakeDeps()
     monkeypatch.setattr(triage, "running", lambda: False)
+    calls = []
+    _herdr_fake_creating(monkeypatch, calls)
+    triage.enqueue(tmp_path)
+    assert triage.tick(_sweep_cfg(tmp_path), deps, "targets.yaml", free=0) is False
+    assert calls == [] and deps.notifier.sent == []
+    assert triage.REQUEST.pending(tmp_path)
+
+
+def test_a_pass_launches_no_sweep_on_a_full_box(tmp_path, monkeypatch):
+    from dispatcher import main as dmain
+    from dispatcher.state import Stage, TaskState, save
+    cfg = _sweep_cfg(tmp_path)  # capacity=2
+    monkeypatch.setattr(triage, "running", lambda: False)
+    free = []
+    monkeypatch.setattr(triage, "tick", lambda *args: free.append(args[3]))
+    for onboarding in (0, 1):
+        dmain._launch_triage(cfg, FakeDeps(), "targets.yaml", onboarding, False)
     for issue in (1, 2):
         save(tmp_path, TaskState(
             issue=issue, repository="a", stage=Stage.IMPLEMENT, slot=issue - 1,
             worktree="/w", branch="b", title="t", updated_at="now"))
-    calls = []
-    monkeypatch.setattr(triage.subprocess, "run",
-                        lambda args, **k: calls.append(args))
-    triage.enqueue(tmp_path)
-    triage.tick(cfg, deps, "targets.yaml")
-    assert calls == []
-    assert triage.load_request(tmp_path) is not None
+    dmain._launch_triage(cfg, FakeDeps(), "targets.yaml", 0, False)
+    assert free == [2, 1, 0]
 
 
 def test_pass_skips_claims_and_reduces_capacity_while_triage(tmp_path,

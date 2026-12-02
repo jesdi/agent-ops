@@ -42,7 +42,7 @@ def forecast(heartbeat=FRESH, tasks=(), capacity=3, gate=GATE_OK,
              queues=None, claims_paused=False, projects=PROJECTS):
     return next_claim(heartbeat, now=NOW, tasks=list(tasks), capacity=capacity,
                       gate=gate, queues=queues or [rows("alpha", 50)],
-                      claims_paused=claims_paused, projects=projects,
+                      paused_by="" if claims_paused else None, projects=projects,
                       last_claimed={}).verdict
 
 

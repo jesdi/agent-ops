@@ -94,6 +94,7 @@ loop_caps:
 # own block still wins.
 models:
   triage: [claude-sonnet-5@medium]       # daily triage sweep, first admitted
+  # reproduce: [claude-opus-5-5@high]    # reproduces a Sentry bug before its spec; absent: the triage list
   untracked: standard                    # spec-stage track when no track: label
   # review_second: openai/gpt-sol   # gated Codex for Claude review/implement sessions; implement-spec needs it
   tracks:
@@ -148,6 +149,13 @@ projects:
     # and PR feedback still run. Must be between 1 and capacity; omit for no
     # project-specific cap.
     # max_active: 1
+    # Optional: read this project's issues from Sentry. Maps each Sentry
+    # project slug to the name of one of the repositories below. Org and slugs
+    # are a-z, 0-9, _ and -. Absent: the project is never read from Sentry.
+    # sentry:
+    #   org: example
+    #   projects:
+    #     example-frontend: example-app
     # The dispatcher ranks the board itself, from the fields named Status,
     # Impact, Effort and Boost and each issue's `Blocked by: #n` lines. Every
     # field and option it writes is looked up by name on the live board:

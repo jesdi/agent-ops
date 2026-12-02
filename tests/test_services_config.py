@@ -7,7 +7,7 @@ Black-box through `python -m dispatcher.services_config`. Interface defined here
   and must hold all eight managed jobs (design.md data model).
 - changes entries hold optional `paused` and optional `schedule` (same shape).
 - managed job keys: dispatcher, update, onboard, keepalive, codex-keepalive,
-  sweep, digest, triage; the timer of job J is `<unit-dir>/agent-ops-J.timer`.
+  sweep, digest, triage, sentry; the timer of job J is `<unit-dir>/agent-ops-J.timer`.
 - `render` prints JSON `{"enabled": [timer file names], "disabled": [...]}`.
 - `systemd-analyze` is faked on PATH: it rejects any calendar naming "tuesday-ish".
 """
@@ -22,7 +22,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-JOBS = ["dispatcher", "update", "onboard", "keepalive", "codex-keepalive", "sweep", "digest", "triage"]
+JOBS = ["dispatcher", "update", "onboard", "keepalive", "codex-keepalive", "sweep", "digest", "triage", "sentry"]
 
 
 # What the page shows for each managed job: its name, and what it does.
@@ -35,6 +35,7 @@ ABOUT = {
     "sweep": ("Stale worktree sweep", "Removes the worktrees of tasks that have ended."),
     "digest": ("Daily digest", "Sends the daily summary of what the box did."),
     "triage": ("Backlog triage", "Scores and ranks the open issues of the backlog."),
+    "sentry": ("Sentry intake", "Judges the new Sentry issues."),
 }
 
 

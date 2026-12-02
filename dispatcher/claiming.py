@@ -286,7 +286,7 @@ def _claim_room(cfg: Config) -> tuple[list[TaskState], int] | None:
     if all_tasks is None:
         return None
     free = claims.claim_room(cfg.capacity, cfg.max_open, all_tasks,
-                             triage_running=False)
+                             held_units=0)
     return (all_tasks, free) if free > 0 else None
 
 

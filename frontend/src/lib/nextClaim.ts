@@ -13,8 +13,8 @@ const VERDICT_DETAIL: Partial<Record<string, (nc: NextClaimView) => string>> = {
   // projects-paused: candidates exist, but only in paused projects.
   'projects-paused': () => 'claiming paused — every project with candidates is paused',
   // claims-paused: the dispatcher pass will still run; only claiming is skipped
-  // while a triage sweep is pending. Distinct from errors and from empty queue.
-  'claims-paused': ()   => 'claiming paused — triage sweep pending',
+  // while a triage sweep or Sentry intake is pending, which blocked_by names.
+  'claims-paused': (nc) => `claiming paused — ${nc.blocked_by || 'triage sweep pending'}`,
 }
 
 /** The verdict in a few words, without the countdown: the phone header's

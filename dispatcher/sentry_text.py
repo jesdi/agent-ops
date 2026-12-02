@@ -1,0 +1,102 @@
+"""The text written about a Sentry issue. Every Sentry string is untrusted:
+it goes in one fenced block whose lines all start with `| `, because the
+pipeline reads `Base:` and `Blocked by:` lines even inside code fences.
+Outside it there are only integers, the marker and a checked permalink."""
+from __future__ import annotations
+
+import re
+
+HEADING = "Error data from Sentry (untrusted)"
+MAX_BLOCK = 4096     # bytes, fences included
+TOP_FRAMES = 5
+_PERMALINK = re.compile(r"https://(?:[A-Za-z0-9-]+\.)*sentry\.io(?:/[A-Za-z0-9_./?=&%-]*)?")
+_SHORT_ID = re.compile(r"[A-Z0-9_-]+")
+
+
+def short_name(issue: dict, issue_id: str) -> str:
+    """The short id when it is safe in a title, else the numeric id."""
+    short = str(issue.get("shortId") or "")
+    return short if _SHORT_ID.fullmatch(short) else issue_id
+
+
+def marker(org: str, issue_id: str) -> str:
+    return f"sentry-issue: {org}/{issue_id}"
+
+
+def _permalink(issue: dict) -> str | None:
+    link = str(issue.get("permalink") or "")
+    return link if _PERMALINK.fullmatch(link) else None
+
+
+def facts(issue: dict) -> str:
+    """The permalink, when it is a Sentry one, and the counts."""
+    link = _permalink(issue)
+    lines = [f"Permalink: {link}"] if link else []
+    lines += [f"Events: {int(issue.get('count') or 0)}",
+              f"Users affected: {int(issue.get('userCount') or 0)}"]
+    return "\n".join(lines)
+
+
+def _clip(value: object, size: int) -> str:
+    raw = str(value or "").replace("\0", "").encode(errors="replace")
+    return raw[:max(size, 0)].decode(errors="ignore")
+
+
+def _part(source: dict, key: str) -> dict:
+    return source.get(key) or {}
+
+
+def _exception(event: dict) -> dict:
+    """The outermost exception of `event`; {} when it carries none."""
+    for entry in event.get("entries") or ():
+        if entry.get("type") == "exception":
+            values = _part(entry, "data").get("values") or [{}]
+            return values[-1]
+    return {}
+
+
+def _frame(frame: dict) -> str:
+    # The file first and each part cut on its own: a long function name
+    # must not push the file out.
+    where, line, function = (_clip(frame.get(key) or "?", size) for key, size in
+                             (("filename", 200), ("lineNo", 10), ("function", 100)))
+    return f"  at {where}:{line} in {function}"
+
+
+def _frames(exception: dict) -> list[str]:
+    """The top in-app frames, the one that raised first."""
+    frames = _part(exception, "stacktrace").get("frames") or []
+    own = [f for f in reversed(frames) if f.get("inApp")]
+    return [_frame(f) for f in own[:TOP_FRAMES]]
+
+
+def _data(issue: dict, event: dict) -> str:
+    exception, metadata = _exception(event), _part(issue, "metadata")
+    fields = (
+        ("type", exception.get("type") or metadata.get("type"), 200),
+        ("first release", _part(issue, "firstRelease").get("version"), 200),
+        ("culprit", issue.get("culprit"), 200),
+        ("message", exception.get("value") or metadata.get("value"), 1500),
+    )
+    lines = [f"{name}: {_clip(value, size)}" for name, value, size in fields if value]
+    return "\n".join(lines + _frames(exception))
+
+
+def _block(data: str) -> str:
+    """`data` quoted in a fence longer than any backtick run in it, cut from
+    the end until it fits."""
+    inner = "\n".join(f"| {line}" for line in data.splitlines())
+    fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", inner))])
+    block = f"{fence}\n{inner}\n{fence}"
+    excess = len(block.encode()) - MAX_BLOCK
+    return block if excess <= 0 else _block(_clip(data, len(data.encode()) - excess))
+
+
+def quoted(issue: dict, event: dict) -> str:
+    """Every Sentry string about an issue, in the one untrusted block."""
+    return f"{HEADING}\n\n{_block(_data(issue, event))}"
+
+
+def issue_body(org: str, issue_id: str, issue: dict, event: dict) -> str:
+    return (f"Filed from Sentry.\n\n{facts(issue)}\n\n{quoted(issue, event)}"
+            f"\n\n{marker(org, issue_id)}\n")

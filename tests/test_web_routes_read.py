@@ -398,7 +398,7 @@ def test_board_next_claim_triage_running(tmp_path):
 
 def test_board_probes_tmux_at_most_once_per_request(tmp_path):
     """The board asked sources for claims_paused and triage_running
-    separately, and triage.pending() calls running() itself — two tmux
+    separately, each with its own triage.running() — two tmux
     subprocesses (timeout=30 each) per request on the hottest route. Real
     Sources here so the deduplication in sources.py is what is measured."""
     from dispatcher import triage as triage_mod

@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import urllib.request
+from typing import Callable
 
 from telegram.templates import render
 
@@ -19,10 +20,12 @@ def _http_post(url: str, payload: dict) -> dict:
 
 class Notifier:
     def __init__(self, dry_run: bool = False, console_url: str = "",
-                 multi_repository: bool = False):
+                 multi_repository: bool = False,
+                 secret: Callable[[str], str | None] = lambda name: os.environ.get(name)):
         self.dry_run = dry_run
         self.console_url = console_url
         self.multi_repository = multi_repository
+        self.secret = secret
 
     def send(self, template: str, **ctx) -> int:
         ctx.setdefault("console", self.console_url)
@@ -30,8 +33,8 @@ class Notifier:
         if self.dry_run:
             print(f"[dry-run] telegram {template}: {text}")
             return 0
-        token = os.environ.get("TELEGRAM_BOT_TOKEN")
-        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        token = self.secret("TELEGRAM_BOT_TOKEN")
+        chat_id = self.secret("TELEGRAM_CHAT_ID")
         if not token or not chat_id:
             print("TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID not set; dropping "
                   f"notification: {template}", file=sys.stderr)

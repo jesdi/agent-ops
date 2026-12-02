@@ -13,11 +13,14 @@ import subprocess
 from dataclasses import dataclass, field
 
 from dispatcher.board import BoardError
+from dispatcher.labels import SENTRY_LABELS
 from dispatcher.models import TRACK_LABEL_PREFIX
 
 TYPE_LABELS = frozenset({"bug", "enhancement", "documentation", "question"})
 AREA_LABELS = frozenset({"frontend", "backend", "infra", "ci", "security",
                          "performance", "testing", "dependencies"})
+# Names are case-insensitive on GitHub.
+RESERVED_LABELS = frozenset(name for name, _, _ in SENTRY_LABELS)
 GH_TIMEOUT = 120
 
 
@@ -42,18 +45,36 @@ class ApplyResult:
         return self.labeled == 0 and self.comments == 0 and self.scored == 0
 
 
-def _validate(number: int, add: list[str], remove: list[str],
+# (which added labels count, how many one issue may get, what the refusal says)
+_CAPS = (
+    (TYPE_LABELS.__contains__, 1, "one type label"),
+    (AREA_LABELS.__contains__, 2, "two area labels"),
+    (lambda label: label.startswith(TRACK_LABEL_PREFIX), 1, "one track label"),
+)
+
+
+def _unusable(number: int, labels: list[str],
               inventory: frozenset[str]) -> str | None:
-    unknown = [l for l in add + remove if l not in inventory]
+    """Why triage may not touch one of `labels`, None when it may."""
+    unknown = [l for l in labels if l not in inventory]
     if unknown:
         return f"#{number}: unknown label(s) {unknown}"
-    if len([l for l in add if l in TYPE_LABELS]) > 1:
-        return f"#{number}: more than one type label in {add}"
-    if len([l for l in add if l in AREA_LABELS]) > 2:
-        return f"#{number}: more than two area labels in {add}"
-    if len([l for l in add if l.startswith(TRACK_LABEL_PREFIX)]) > 1:
-        return f"#{number}: more than one track label in {add}"
+    reserved = [*filter(lambda l: l.lower() in RESERVED_LABELS, labels)]
+    if reserved:
+        return f"#{number}: label(s) {reserved} are the Sentry pipeline's, not triage's"
     return None
+
+
+def _over_cap(number: int, add: list[str]) -> str | None:
+    for counts, cap, what in _CAPS:
+        if len([*filter(counts, add)]) > cap:
+            return f"#{number}: more than {what} in {add}"
+    return None
+
+
+def _validate(number: int, add: list[str], remove: list[str],
+              inventory: frozenset[str]) -> str | None:
+    return _unusable(number, add + remove, inventory) or _over_cap(number, add)
 
 
 def _gh(run, number: int | str, args: list[str]) -> None:
