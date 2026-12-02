@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from dispatcher import (answers, eventlog, execution_overrides, failures, loops, relogin,
-                        spec_publish, task_artifacts)
+                        reproduction, spec_publish, task_artifacts)
 from dispatcher.board import BoardError
 from dispatcher.classify import Look, config_note
 from dispatcher.config import Config, Repository
@@ -22,27 +22,30 @@ from dispatcher.launch_choice import (Launch, _choose_launch, _consume_execution
                                       _drop_override, _last_launched, _saved_override)
 from dispatcher.lifecycle import (AcquireSlot, Admission, ApplyRound, At, CancelIssue,
                                   ClearTurnMarkers, ContinueSession, EndPokeStretch,
-                                  EndSession, EnterGate, Event, EventType, FinishMerged, Flush,
+                                  EndSession, EnterGate, Event, EventType, FinishMerged,
+                                  FinishNotReproduced, Flush,
                                   Ignore, LaunchFailure, LinkPR, MarkAsked, Notify, Pane, Poke,
-                                  PublishSpec, RecordBackgroundWait, Reject, ReleaseCard,
-                                  ReleaseSlot, ReportCrash, ReportTaskCrash, ResetRounds,
-                                  RespawnStage, RetryStage, SetResumeOverride,
-                                  SpawnAddressReview, SweepTombstone, Transition, WakeBlocked,
-                                  decide, login_at, operator_request)
+                                  PublishOutcome, PublishSpec, RecordBackgroundWait, Reject,
+                                  ReleaseCard, ReleaseSlot, ReportCrash, ReportTaskCrash,
+                                  ResetRounds, ResetWorktree, RespawnStage, RetryStage,
+                                  SaveOutcome, SetResumeOverride, SpawnAddressReview,
+                                  SweepTombstone, Transition, WakeBlocked, WriteToken,
+                                  Report, decide, login_at, operator_request)
 from dispatcher.loops import Decision, Outcome, ResetCause
 from dispatcher.models import Order, parse_entry, stage_pick
 from dispatcher.runtimes import runtime_for
 from dispatcher.stage_launch import (_address_review_round, _continue_woken, _continued,
                                      _end_session, _heal_exclude, _mark_wake_blocked, _notify,
-                                     _resume_text, _resumed, _spawned, _spec_note,
+                                     _park_for_input, _resume_text, _resumed, _spawned, _spec_note,
                                      _stage_started, _task_token, _url, _with_tail,
                                      _write_launching, _write_working)
 from dispatcher.state import (NO_POKES, NO_SLOT, Stage, StageSignal, TaskState,
                               _clear_wake_blocked, _rank_rejected_path, _readable_tasks,
                               allocate_slot, at_gate, clear_session, clear_turn_markers,
                               delete, end, load, max_slots, read_session, save)
-from dispatcher.status import _WAKEABLE, FailReason, Kind, Status, occupies
-from dispatcher.workspace import remove_workspace
+from dispatcher.status import _WAKEABLE, FailReason, HumanReason, Kind, Status, occupies
+from dispatcher.workspace import (ResetError, remove_workspace, reset_to_base,
+                                  unlink_symlinked_agent, workspace_gone)
 
 log = logging.getLogger(__name__)
 
@@ -129,12 +132,29 @@ def _apply(turn: _Turn, task: TaskState, event: Event) -> Transition | Ignore | 
         log.debug("#%s %s: %s", task.issue, event.type.value, outcome.reason)
         return outcome
     turn.event = event
-    if _launches(outcome) and not _token(turn, task):
-        return outcome
-    _execute(turn, task, outcome)
+    if not _token_waits(turn, task, outcome):
+        _execute_transition(turn, task, outcome)
+    return outcome
+
+
+def _token_waits(turn: _Turn, task: TaskState, t: Transition) -> bool:
+    """A launch whose token must be minted first, and cannot be yet."""
+    return _launches(t) and not _token_later(t) and not _token(turn, task, t.stage)
+
+
+def _execute_transition(turn: _Turn, task: TaskState, t: Transition) -> None:
+    """Execute `t`, then consume the execution choice a launch used."""
+    try:
+        _execute(turn, task, t)
+    except _TokenWaits:
+        return
+    except ResetError as exc:   # the outcome is saved and published: the operator decides
+        _park_for_input(turn.cfg, turn.deps, turn.repository, task, Status(
+            Kind.PARKED_HUMAN, reason=HumanReason.OPERATOR,
+            note=f"the worktree could not be reset for spec: {exc}"))
+        return
     if turn.launched:
         _consume_execution_choice(turn.cfg, task.repository, task.issue)
-    return outcome
 
 
 def _rejected(turn: _Turn, task: TaskState, event: Event, reason: str) -> None:
@@ -233,10 +253,19 @@ def _launches(t: Transition) -> bool:
     return _launch_action(t) is not None
 
 
-def _token(turn: _Turn, task: TaskState) -> bool:
+class _TokenWaits(Exception):
+    """The write token of a launch could not be had this pass; _token said why."""
+
+
+def _token_later(t: Transition) -> bool:
+    """A transition that asks for its token itself, after the steps before it."""
+    return any(isinstance(a, WriteToken) for a in t.actions)
+
+
+def _token(turn: _Turn, task: TaskState, stage: Stage) -> bool:
     """The launch's token before anything changes: an App error leaves the
     turn for the next pass; an unreached repository parks the task."""
-    gh_config = _task_token(turn.cfg, turn.deps, turn.repository, task)
+    gh_config = _task_token(turn.cfg, turn.deps, turn.repository, task, stage)
     turn.gh_config = gh_config or ""
     return gh_config is not None
 
@@ -501,6 +530,7 @@ def _working_launched(turn: _Turn, saved: TaskState, launch: Launch) -> None:
 _RETRY_HINT = {
     Stage.SPEC: ("Re-write the signal to fix that (the track list, with each "
                  "track's meaning, is in your stage prompt)."),
+    Stage.REPRODUCE: f"Fix that as the report contract says:\n\n{reproduction.CONTRACT}",
     Stage.PLAN: ("Fix that in place, then re-write the signal (the signals, "
                  "and the track list with each track's meaning, are in your "
                  "stage prompt). The ticket set under .agent/tickets/ must be "
@@ -520,6 +550,8 @@ def _retried(turn: _Turn, task: TaskState, act: RetryStage) -> TaskState:
     text = f"Your .agent/stage.json was rejected: {act.reason}. {_RETRY_HINT[act.stage]}"
     launch = turn.launches[act.stage]
     try:
+        if act.stage is Stage.REPRODUCE:   # the session may have made `.agent` a symlink
+            unlink_symlinked_agent(task.worktree)
         _write_working(task.worktree, act.stage, launch.entry)
         task, detail = _continued(turn.cfg, turn.deps, turn.repository, task, launch,
                                   text, gh_config=turn.gh_config)
@@ -534,6 +566,37 @@ def _working_resumed(turn: _Turn, saved: TaskState, launch: Launch, detail: str)
     if detail:
         _stage_started(turn.cfg, saved, launch)
     _resumed(turn.cfg, saved, launch, detail)
+
+
+def _outcome(turn: _Turn) -> reproduction.Reproduction | None:
+    """The reproduce outcome the event carries: a session's report, or a wake's."""
+    detail = turn.event.detail
+    return detail.reproduction if isinstance(detail, Report) else detail.finish
+
+
+def _outcome_saved(turn: _Turn, task: TaskState, act: SaveOutcome) -> TaskState:
+    reproduction.save_outcome(turn.cfg.state_dir, task, _outcome(turn))
+    return task
+
+
+def _outcome_published(turn: _Turn, task: TaskState, act: PublishOutcome) -> TaskState:
+    return reproduction.publish(turn.deps.github, turn.cfg.state_dir, turn.repository, task)
+
+
+def _worktree_reset(turn: _Turn, task: TaskState, act: ResetWorktree) -> TaskState:
+    """The worktree back on the freshly fetched base. It runs again on every pass
+    until the spec launches, so a delayed launch never starts from a stale base."""
+    if turn.dry_run:
+        return task
+    reset_to_base(turn.repository, task.worktree, task.branch, task.base,
+                  auth=turn.deps.github.auth)
+    return task
+
+
+def _token_taken(turn: _Turn, task: TaskState, act: WriteToken) -> TaskState:
+    if not _token(turn, task, act.stage):
+        raise _TokenWaits()
+    return task
 
 
 def _published(turn: _Turn, task: TaskState, act: PublishSpec) -> TaskState:
@@ -764,10 +827,46 @@ def _merge_finished(turn: _Turn, task: TaskState, act: FinishMerged) -> TaskStat
     return replace(task, done_at=_now())
 
 
+def _not_reproduced_finished(turn: _Turn, task: TaskState,
+                             act: FinishNotReproduced) -> TaskState:
+    """The issue closes as not planned (one the operator already closed is left as it is),
+    its card moves to Wont do, the artifacts are collected, and the worktree and local
+    branch must be gone. Every step repeats safely, so a crash anywhere in it is finished
+    by the next pass. The task ends as done without `done_at`: only a merge sets that."""
+    _close_not_planned(turn, task)
+    repo, wt, branch = turn.repository, task.worktree, task.branch
+    if not turn.dry_run:
+        task_artifacts.collect(turn.cfg.state_dir, task, repo.repo, auth=turn.deps.github.auth)
+    remove_workspace(repo, wt, branch, dry_run=turn.dry_run)
+    if not turn.dry_run and not workspace_gone(repo, wt, branch):
+        raise RuntimeError(f"the worktree or branch of #{task.issue} could not be removed")
+    # Before the commit: a death after the commit would leave a done task whose timeline
+    # never ends, and no later pass drives it. A retry may log it twice.
+    eventlog.append_event(turn.cfg.state_dir, "not-reproduced", repository=task.repository,
+                          issue=task.issue, stage=task.stage.value)
+    return task
+
+
+def _close_not_planned(turn: _Turn, task: TaskState) -> None:
+    """The open issue closes as not planned and its card moves to Wont do."""
+    github, repository = turn.deps.github, turn.repository
+    if not turn.dry_run and github.issue_state(repository.repo, task.issue) == "OPEN":
+        github.close_not_planned(repository, task.issue)
+    try:
+        github.set_status(repository, task.issue, "Wont do")
+    except BoardError as exc:  # no Wont do on the board: a retry cannot help
+        print(f"[warn] {repository.name}: board not updated for #{task.issue} — {exc}",
+              file=sys.stderr)
+
+
 def _tombstone_swept(turn: _Turn, task: TaskState, act: SweepTombstone) -> TaskState:
     """After the commit the ended task's file goes, so its ranked card is
     claimed fresh."""
     def sweep(saved: TaskState) -> None:
+        if saved.status.kind is Kind.DONE:   # a re-armed `reproduce` task starts clean
+            reproduction.discard(turn.cfg.state_dir, saved)
+            _rank_rejected_path(turn.cfg.state_dir, saved.repository, saved.issue).unlink(
+                missing_ok=True)
         delete(turn.cfg.state_dir, saved.repository, saved.issue)
         eventlog.append_event(turn.cfg.state_dir, "reopened", repository=saved.repository,
                               issue=saved.issue,
@@ -809,6 +908,9 @@ _ACT: dict[type, Callable[..., TaskState]] = {
     WakeBlocked: _wake_blocked, ResetRounds: _rounds_reset, SetResumeOverride: _override_set,
     ReleaseCard: _card_released, CancelIssue: _issue_canceled, SweepTombstone: _tombstone_swept,
     Flush: _flushed, FinishMerged: _merge_finished,
+    FinishNotReproduced: _not_reproduced_finished,
+    SaveOutcome: _outcome_saved, PublishOutcome: _outcome_published,
+    ResetWorktree: _worktree_reset, WriteToken: _token_taken,
 }
 
 

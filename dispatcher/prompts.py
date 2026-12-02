@@ -5,11 +5,13 @@ import re
 from pathlib import Path
 from string import Template
 
+from dispatcher.reproduction import CONTRACT as REPRODUCE_CONTRACT
 from dispatcher.state import Stage
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 _TEMPLATE_FILES = {
+    Stage.REPRODUCE: "reproduce.md",
     Stage.SPEC: "spec.md",
     Stage.PLAN: "plan.md",
     Stage.IMPLEMENT: "implement.md",
@@ -37,7 +39,8 @@ def _load_fragment(name: str) -> dict:
 def render_stage_prompt(stage: Stage, ctx: dict) -> str:
     text = (PROMPTS_DIR / _TEMPLATE_FILES[stage]).read_text()
     # The answers-file paragraph that implement.md and review.md share.
-    ctx = {**ctx, "answers_note": (PROMPTS_DIR / "answers.md").read_text().rstrip("\n")}
+    ctx = {**ctx, "answers_note": (PROMPTS_DIR / "answers.md").read_text().rstrip("\n"),
+           "report_contract": REPRODUCE_CONTRACT}
     if stage in _E2E_FRAGMENTS:
         frag = _load_fragment(_E2E_FRAGMENTS[stage][bool(ctx["verify_cmd"])])
         signal = frag.get("SIGNAL", "")

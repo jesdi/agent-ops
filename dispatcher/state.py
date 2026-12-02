@@ -19,7 +19,7 @@ from types import MappingProxyType
 from dispatcher import status as statuses
 from dispatcher.models import (FEEDBACK_PICK, IMPLEMENT_PICK, Entry,
                                ModelPolicy, Order, candidates, pick_provider,
-                               review_avoid)
+                               review_avoid, track_gone)
 from dispatcher.status import RUNNING, Cause, Kind, Status, ended, occupies
 
 
@@ -27,6 +27,7 @@ class Stage(str, Enum):
     """The pipeline position only: a task that fails, is canceled or is done
     keeps the stage it had (ADR 0014)."""
     QUEUED = "queued"
+    REPRODUCE = "reproduce"     # read-only: a claimed Sentry bug is reproduced before its spec
     SPEC = "spec"
     PLAN = "plan"
     IMPLEMENT = "implement"
@@ -125,6 +126,7 @@ class TaskState:
     effort: int | None = None            # board Effort at claim time
     labels: tuple[str, ...] = ()         # board labels at claim time
     track: str = ""                      # configured track name (spec/2026-09-14-model-tracks)
+    attempt: str = ""                    # id of this claim, new per claim; "" in a file written before it
     base: str = "main"                   # branch the task was made from; fixed at claim, older files load as main
     # providers that ran implement: first use first, no repeats
     implement_providers: list[str] = field(default_factory=list)
@@ -134,6 +136,7 @@ class TaskState:
     spec_retries: int = 0                # in-session spec-signal retries used (bad/missing track, awaiting-review)
     plan_retries: int = 0                # in-session plan-format retries used
     plan_slips: int = 0                  # in-session plan-signal retries used (unapproved done, bad track)
+    reproduce_retries: int = 0           # in-session reproduce-signal retries used (bad outcome or comment)
     # Plan gate: respawns of a dead session plus review rounds started since
     # the operator last acted. Owned by dispatcher/loops.py (gate_fields
     # counts, reset on an operator wake, UNATTENDED_ROUND_LIMIT caps).
@@ -253,10 +256,10 @@ def launch_entries(t: TaskState, policy: ModelPolicy, order: Order,
     admitted entry, the status line names the first, the console offers all.
     `stage`: the runtime stage, for a launch the persisted state does not
     name yet (the stage that follows one just done); else next_stage."""
-    track = launch_track(t, policy)
-    if not track:
-        return ()
     stage = stage or next_stage(t)
+    track = launch_track(t, policy)
+    if track_gone(policy, track, stage):
+        return ()
     return candidates(policy, track, stage,
                       review_avoid(t.implement_providers, stage), order=order)
 
@@ -274,6 +277,9 @@ class StageSignal:
     # Plan ready report: the question blocks the session counted in its
     # review page. None = missing or not a non-negative integer.
     open_questions: int | None = None
+    # Reproduce done report: `reproduced` or `not-reproduced`. Any string is
+    # read: the checks name a bad value, so it never makes the signal unreadable.
+    outcome: str = ""
 
 
 # The "waiting for a free slot" marker, wake-blocked-<repository>-<issue> in
@@ -638,6 +644,7 @@ def stage_signal(d: dict) -> StageSignal | None:
             round=_signal_int(d, "round"),
             track=str(d.get("track", "") or ""),
             open_questions=_open_questions(d.get("open_questions")),
+            outcome=str(d.get("outcome", "") or ""),
         )
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError,
             OverflowError):
@@ -781,13 +788,19 @@ def _rank_rejected_path(state_dir: str | Path, repository: str, issue: int) -> P
     return Path(state_dir) / f"{RANK_REJECTED_PREFIX}{task_key(repository, issue)}"
 
 
+def rank_fingerprint(task: TaskState) -> str:
+    """What a rejection is remembered for: the task state and the labels the card was
+    ranked with, so removing a label reopens a refusal that the label caused."""
+    return f"{task.updated_at}|{','.join(sorted(task.labels))}"
+
+
 def _rank_rejected(state_dir: str | Path, task: TaskState) -> bool:
     """Edge-triggered like _mark_wake_blocked: the table already refused this
     very task state on `candidate-ranked` (the marker holds its updated_at),
     so a card left in Ready is not refused, and logged, every pass. Any
     change to the task reopens the question."""
     p = _rank_rejected_path(state_dir, task.repository, task.issue)
-    return p.exists() and p.read_text() == task.updated_at
+    return p.exists() and p.read_text() == rank_fingerprint(task)
 
 
 UNREADABLE_TASK_FILE = "unreadable task file"

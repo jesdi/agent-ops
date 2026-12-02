@@ -169,7 +169,7 @@ def _detail_problem(status: Status) -> str:
 # status kind, or a waking cause, can be at; any stage when not named.
 _KIND_STAGES = {Kind.HELD_PLAN_APPROVAL: {"plan"}, Kind.PARKED_REVIEW: {"plan"},
                 Kind.PARKED_PR: {"pr-open"}}
-_CAUSE_STAGES = {Cause.LAUNCH: {"queued"}, Cause.NEXT_STAGE: {"review"}}
+_CAUSE_STAGES = {Cause.LAUNCH: {"queued"}, Cause.NEXT_STAGE: {"review", "spec"}}
 
 
 def _stage_problem(stage: str, status: Status) -> str:

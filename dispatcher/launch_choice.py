@@ -123,16 +123,26 @@ def _gated(cfg: Config, repository: Repository | None, launch: Launch | None,
     return _with_second(cfg, repository, launch, admit)
 
 
+def entry_stage(labels: tuple[str, ...] | list[str]) -> Stage:
+    """The stage a fresh claim starts in: a Sentry bug not yet reproduced
+    reproduces first, everything else specs."""
+    seen = set(labels)
+    return (Stage.REPRODUCE if "sentry-source" in seen
+            and not seen & {"reproduced", "not-reproduced"} else Stage.SPEC)
+
+
 def _candidate_launch(cfg: Config, repository: Repository, cand: Candidate,
                       admit: Admit, order: Order) -> tuple[Launch | None, bool]:
-    """An unclaimed candidate has no picks: its spec entry comes from the
-    track its labels name (else the untracked track)."""
+    """An unclaimed candidate has no picks: its entry stage's entry comes from
+    the track its labels name (else the untracked track), or for reproduce
+    from `models.reproduce`."""
     policy = policy_for(cfg, repository)
     probe = TaskState(issue=cand.number, repository=repository.name, stage=Stage.QUEUED,
                       slot=NO_SLOT, worktree="", branch="", title=cand.title,
                       updated_at="", track=track_from_labels(cand.labels, policy))
-    launch, bypass, _ = _choose_launch(cfg, repository, probe, Stage.SPEC, admit, order,
-                                       _execution_override_for(cfg, probe, Stage.SPEC))
+    stage = entry_stage(cand.labels)
+    launch, bypass, _ = _choose_launch(cfg, repository, probe, stage, admit, order,
+                                       _execution_override_for(cfg, probe, stage))
     return launch, bypass   # no picks and a configured track: nothing strands it
 
 

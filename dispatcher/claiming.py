@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Iterator
 
@@ -17,14 +18,15 @@ from dispatcher.executor import _Turn, _apply, _report_provisioning_failure
 from dispatcher.github import Candidate
 from dispatcher.launch_choice import (ClaimCandidate, Launch, _candidate_launch,
                                       _consume_execution_choice)
-from dispatcher.lifecycle import (Event, EventType, Ignore, Ranked, Reject,
+from dispatcher.lifecycle import (OLD_CHECKOUT, Event, EventType, Ignore, Ranked, Reject,
                                   SweepTombstone, Transition)
 from dispatcher.models import Order, track_from_labels
 from dispatcher.stage_launch import _spawn_stage, _task_token
 from dispatcher.state import (Stage, TaskState, _rank_rejected, _rank_rejected_path,
                               _readable_tasks, allocate_slot, load, load_all, max_slots,
-                              save)
-from dispatcher.workspace import MissingBaseError, create_workspace
+                              rank_fingerprint, save)
+from dispatcher.status import Kind
+from dispatcher.workspace import MissingBaseError, create_workspace, workspace_gone
 
 
 def _reconcile_boards(cfg: Config, deps: Deps) -> None:
@@ -85,14 +87,34 @@ def _ranked_again(cfg: Config, deps: Deps, by_issue: dict, repository: Repositor
     task = by_issue.get((repository.name, cand.number))
     if task is None:
         return True
+    if task.stage is Stage.REPRODUCE:   # a wake reads the outcome label a crashed run published
+        task = replace(task, labels=cand.labels)
     if _rank_rejected(cfg.state_dir, task):
         return False
-    this_pass = bool(pass_started) and task.updated_at >= pass_started
     turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
-    outcome = _apply(turn, task, Event(EventType.CANDIDATE_RANKED, Ranked(this_pass)))
-    if isinstance(outcome, Reject):
-        _rank_rejected_path(cfg.state_dir, task.repository, task.issue).write_text(task.updated_at)
+    outcome = _apply(turn, task, _ranked_event(repository, task, cand, pass_started))
+    _after_ranked(cfg, deps, repository, cand, task, outcome)
     return _swept(outcome)
+
+
+def _ranked_event(repository: Repository, task: TaskState, cand: Candidate,
+                  pass_started: str) -> Event:
+    this_pass = bool(pass_started) and task.updated_at >= pass_started
+    gone = task.status.kind is not Kind.DONE or workspace_gone(
+        repository, task.worktree, task.branch)
+    return Event(EventType.CANDIDATE_RANKED, Ranked(this_pass, cand.labels, gone))
+
+
+def _after_ranked(cfg: Config, deps: Deps, repository: Repository, cand: Candidate,
+                  task: TaskState, outcome: Transition | Ignore | Reject) -> None:
+    """A refused rank is remembered until the task changes; a re-arm refused for an
+    old checkout waits in Ready."""
+    if isinstance(outcome, Reject):
+        _rank_rejected_path(cfg.state_dir, task.repository, task.issue).write_text(
+            rank_fingerprint(task))
+    if isinstance(outcome, Ignore) and outcome.reason == OLD_CHECKOUT:
+        _wait_in_ready(cfg, deps, repository, cand.number, "old-checkout",
+                       f"a re-arm is refused: {OLD_CHECKOUT}")
 
 
 def _swept(outcome: Transition | Ignore | Reject) -> bool:
@@ -163,7 +185,7 @@ def _commit_claim(cfg: Config, deps: Deps, repository: Repository, cand: Candida
     task = TaskState(issue=cand.number, repository=repository.name,
                      stage=Stage.QUEUED, slot=slot, worktree=wt,
                      branch=f"agent/task-{cand.number}",
-                     title=cand.title, updated_at=_now(),
+                     title=cand.title, updated_at=_now(), attempt=uuid.uuid4().hex,
                      effort=cand.effort, labels=cand.labels, base=base,
                      track=track_from_labels(cand.labels, policy_for(cfg, repository)))
     save(cfg.state_dir, task)  # state exists BEFORE the irreversible claim, so a partial claim is recoverable
@@ -171,7 +193,7 @@ def _commit_claim(cfg: Config, deps: Deps, repository: Repository, cand: Candida
                           issue=cand.number, stage=Stage.QUEUED.value)
     try:
         deps.github.claim(repository, cand)  # irreversible board mutation — last
-        gh_config = _task_token(cfg, deps, repository, task)
+        gh_config = _task_token(cfg, deps, repository, task, launch.stage)
         if gh_config is None:
             return load(cfg.state_dir, repository.name, cand.number) or task
         task = _spawn_stage(cfg, deps, repository, task, launch, gh_config=gh_config)

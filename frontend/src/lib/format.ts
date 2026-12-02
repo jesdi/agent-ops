@@ -29,6 +29,7 @@ export function relativeTime(iso: string, now: Date = new Date()): string {
 // Stages deliberately absent (queued, blocked, failed,
 // stalled-on-budget) fall through to their slug, which reads fine as-is.
 const STAGE_LABELS: Record<string, string> = {
+  reproduce: 'Reproducing',
   spec: 'Writing spec',
   plan: 'Writing plan',
   'awaiting-plan-review': 'Plan review',

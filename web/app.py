@@ -26,6 +26,7 @@ from dispatcher.config import (Config, apply_stored_models, by_project, policy_f
                                referenced_providers, routed_providers,
                                stranded, with_models)
 from dispatcher.convergence import pass_lock
+from dispatcher.launch_choice import entry_stage
 from dispatcher.lifecycle import OPERATOR_INTENTS, Reject, decide, operator_event
 from dispatcher.models import (ModelPolicy, candidates, override_allowed,
                                override_refusal, parse_entry,
@@ -331,8 +332,9 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
     def _candidate_choices(reading: RequestReading, repository, row):
         policy = _policy(reading, repository.name)
         track = track_from_labels(list(row.get("labels") or []), policy)
+        stage = entry_stage(list(row.get("labels") or []))
         return [e.model_id for e in candidates(
-            policy, track, "spec", order=reading.order)]
+            policy, track, stage.value, order=reading.order)]
 
     def _candidate_model(reading: RequestReading, repository, row):
         return _candidate_choices(reading, repository, row)[0]

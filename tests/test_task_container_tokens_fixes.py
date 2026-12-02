@@ -210,7 +210,7 @@ def test_resume_passes_the_task_token_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(stage_launch.messages, "mark_delivered", lambda *a: None)
     monkeypatch.setattr(stage_launch.eventlog, "append_event", lambda *a, **k: None)
     launch = launch_choice.Launch(Stage.IMPLEMENT, Entry("anthropic", "claude-opus-5"))
-    gh_config = stage_launch._task_token(cfg_, deps, REPO, task)
+    gh_config = stage_launch._task_token(cfg_, deps, REPO, task, launch.stage)
     stage_launch._continue_or_restart(cfg_, deps, REPO, task, launch, gh_config=gh_config)
     [kw] = deps.sessions.resumed
     assert kw["gh_config"] == str(task_tokens.task_dir(tmp_path, "analytics-7"))

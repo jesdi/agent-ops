@@ -190,6 +190,13 @@ class GitHubClient:
         read with the stored auth."""
         return board.repo_issues(repo, self._gh.repo(repo))
 
+    def closed_issues(self, repo: str) -> list[dict]:
+        """The closed `not-reproduced` issues of `repo` (board.closed_issues), read on the
+        pass's credential. A repository the App doesn't reach is a failed read."""
+        if self.auth.env(repo) is None:
+            raise OSError(f"the GitHub App does not reach {repo}")
+        return board.closed_issues(repo, self._gh.repo(repo))
+
     def repo_issue(self, repo: str, number: int) -> dict | None:
         """Issue `number` of `repo` as `repo_issues` lists it, read by number,
         so no listing lag hides it; None only when GitHub answers 404."""
@@ -337,6 +344,17 @@ class GitHubClient:
         self._host(repository.repo, ["gh", "issue", "edit", str(issue),
               "--repo", repository.repo, "--add-label", label])
 
+    def remove_label(self, repository: Repository, issue: int, label: str) -> None:
+        if self.dry_run:
+            print(f"[dry-run] remove_label #{issue} -{label}")
+            return
+        self._host(repository.repo, ["gh", "issue", "edit", str(issue),
+              "--repo", repository.repo, "--remove-label", label])
+
+    def find_comment(self, repository: Repository, issue: int, marker: str) -> str | None:
+        """The body of the first comment of the issue that contains `marker`."""
+        return next((b for b in self.comments(repository.repo, issue) if marker in b), None)
+
     def comment(self, repository: Repository, issue: int, body: str) -> None:
         if self.dry_run:
             print(f"[dry-run] comment #{issue}: {body}")
@@ -350,6 +368,14 @@ class GitHubClient:
             return
         self._host(repo, ["gh", "issue", "close", str(number), "--repo", repo,
               "--reason", "completed"])
+
+    def close_not_planned(self, repository: Repository, issue: int) -> None:
+        """Close the issue as not planned, without a comment."""
+        if self.dry_run:
+            print(f"[dry-run] close_not_planned #{issue}")
+            return
+        self._host(repository.repo, ["gh", "issue", "close", str(issue), "--repo",
+                                     repository.repo, "--reason", "not planned"])
 
     def claim(self, repository: Repository, cand: Candidate) -> None:
         if self.dry_run:

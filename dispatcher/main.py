@@ -22,7 +22,7 @@ from dispatcher.config import (Config, Repository, apply_stored_models,
 from dispatcher.usage import admits
 from dispatcher.usage_providers import ADAPTERS, fetch_all
 from dispatcher import (exam_runner, failures, github_app, host_auth, jobs, priority,
-                        sentry_intake, tmux_migration, triage, onboarding_sessions)
+                        sentry_digest, sentry_intake, tmux_migration, triage, onboarding_sessions)
 from dispatcher.deps import Admit, Deps, _access, _now
 from dispatcher.github import GitHubClient
 from dispatcher import migrate
@@ -32,7 +32,7 @@ from dispatcher.state import TaskState, load_all
 from dispatcher.claims import box_free
 from telegram.notify import Notifier
 from dispatcher.drive import (_admission_candidates, _drive_task, _driven, _flush_finished,
-                             _wake_reached, _woken)
+                             _wake_reached, _wake_unfinished, _woken)
 from dispatcher.executor import _fail_task_crash
 from dispatcher.claiming import _claim_new, _reconcile_boards
 from dispatcher.pr_watch import _poll_prs, _wake_ci
@@ -118,6 +118,7 @@ def _run_pass(cfg: Config, deps: Deps, dry_run: bool = False,
     # so one repository's new claims never starve another's approved spec.
     _drive_in_progress(eff, deps, admit, order, dry_run)
     _wake_reached(eff, deps)
+    _wake_unfinished(eff, deps)
     _drive_wakes(eff, deps, admit, order, dry_run)
     if not dry_run:
         eff = _launch_requested(cfg, eff, deps, admit, order, config_path)
@@ -254,6 +255,16 @@ def _enqueue_sentry(cfg: Config) -> None:
         print("sentry intake already running or pending; not enqueued")
 
 
+def _send_sentry_digest(cfg: Config, deps: Deps) -> None:
+    """The daily digest, after the intake is queued; a failure leaves the request."""
+    try:
+        _begin_pass_auth(cfg, deps)
+        sentry_digest.send(cfg, deps.github, deps.notifier, cfg.state_dir,
+                           datetime.now(timezone.utc))
+    except Exception as exc:  # noqa: BLE001
+        print(f"sentry digest failed: {exc!r}", file=sys.stderr)   # the queued request stays
+
+
 def _deps(cfg: Config, dry_run: bool) -> Deps:
     return Deps(github=GitHubClient(dry_run=dry_run), app=github_app.Client(),
                 sessions=Sessions(dry_run=dry_run, memory=cfg.session_memory,
@@ -309,12 +320,19 @@ def _run_job_mode(args: argparse.Namespace, cfg: Config, deps: Deps) -> bool:
     elif args.triage_run:
         triage.guarded_sweep(cfg, deps)
     elif args.sentry:
-        _enqueue_sentry(cfg)
+        _sentry_mode(cfg, deps, args.dry_run)
     elif args.sentry_run:
         print(f"sentry intake: {sentry_intake.run_standalone(cfg, deps.github)}")
     else:
         return False
     return True
+
+
+def _sentry_mode(cfg: Config, deps: Deps, dry_run: bool) -> None:
+    """Queue the Sentry intake, then send the daily digest (never on a dry run)."""
+    _enqueue_sentry(cfg)
+    if not dry_run:
+        _send_sentry_digest(cfg, deps)
 
 
 def _run_mode(args: argparse.Namespace, boot: Config, cfg: Config, deps: Deps) -> None:
