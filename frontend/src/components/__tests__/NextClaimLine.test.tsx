@@ -70,6 +70,7 @@ test.each([
   [{ ...withEta(300), verdict: 'no-candidates' }, /queue empty/i],
   [{ ...base, verdict: 'unknown' }, /dispatcher not running\?/i],
   [{ ...withEta(300), verdict: 'claims-paused' }, /claiming paused — triage sweep pending/i],
+  [{ ...withEta(300), verdict: 'claims-paused', blocked_by: 'Sentry intake pending' }, /claiming paused — Sentry intake pending/i],
 ])('verdict copy: %#', (nc, pattern) => {
   render(<NextClaimLine nextClaim={nc as NextClaimView} />)
   expect(screen.getByTestId('next-claim').textContent).toMatch(pattern)

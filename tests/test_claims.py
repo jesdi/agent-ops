@@ -91,9 +91,9 @@ def test_claim_room_counts_parked_and_pr_open_tasks_against_max_open():
     tasks = [task(1, Stage.PLAN, review()), task(2, Stage.PR_OPEN, PR),
              task(3, Stage.PR_OPEN, DONE), task(4, Stage.QUEUED, CANCELED)]
     # none consumes capacity, two are unfinished
-    assert claim_room(3, 10, tasks, triage_running=False) == 3
-    assert claim_room(3, 2, tasks, triage_running=False) == 0
-    assert claim_room(3, 3, tasks, triage_running=True) == 1
+    assert claim_room(3, 10, tasks, held_units=0) == 3
+    assert claim_room(3, 2, tasks, held_units=0) == 0
+    assert claim_room(3, 3, tasks, held_units=1) == 1
 
 
 def test_project_counts_sum_active_tasks_over_a_projects_repositories():

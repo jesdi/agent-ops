@@ -10,6 +10,12 @@ from typing import Callable
 from dispatcher.config import Config
 from dispatcher.models import TRACK_LABEL_PREFIX
 
+# Set by the Sentry intake and the reproduce stage only: triage may not touch them.
+SENTRY_LABELS = (
+    ("sentry-source", "362D59", "Filed from a Sentry issue"),
+    ("reproduced", "FBCA04", "The reproduce stage triggered the bug"),
+    ("not-reproduced", "C5DEF5", "The reproduce stage could not trigger the bug"),
+)
 TAXONOMY = (
     ("inbox", "BFD4F2", "Un-triaged capture"),
     ("bug", "d73a4a", "Something is broken or behaves incorrectly"),
@@ -27,6 +33,7 @@ TAXONOMY = (
     ("auto", "5319E7", "Suitable for the unattended agents pipeline"),
     ("human-required", "B60205", "Needs heavy human interaction before automation"),
     ("spec-ready", "006B75", "Issue body carries a settled design; the pipeline skips its interview"),
+    *SENTRY_LABELS,
 )
 TRACK_COLOR = "ededed"
 

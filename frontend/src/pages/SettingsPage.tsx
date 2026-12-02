@@ -211,6 +211,11 @@ function GeneralSection({ form, efforts, newEntry, patch }: {
           <EntryList label="Triage" value={form.triage} efforts={efforts} newEntry={newEntry}
             onChange={(triage) => patch({ triage })} />
         </Labeled>
+        <Labeled label="Reproduce"
+          help="Reproduces a Sentry bug before its spec: the first entry the usage gate admits. Empty: the Triage list.">
+          <EntryList label="Reproduce" value={form.reproduce} efforts={efforts} newEntry={newEntry}
+            onChange={(reproduce) => patch({ reproduce })} />
+        </Labeled>
         <Labeled label="Untracked" help="The track for a task with no track: label.">
           <select aria-label="Untracked track" className={`${FIELD} w-fit`} value={form.untracked}
             onChange={(e) => patch({ untracked: Number(e.target.value) })}>

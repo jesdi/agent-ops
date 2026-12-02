@@ -225,11 +225,11 @@ def _converted(d: dict) -> state.TaskState:
 def refuse_legacy_task_files(state_dir: str, args: argparse.Namespace) -> None:
     """Exit before a dispatcher mode reads task state, changing nothing,
     while a task file is still in the legacy shape or cannot be read at
-    all: the mode would leave it out of its tasks unseen. --triage only
-    enqueues a request and reads no task. --migrate-tmux reads them, but
+    all: the mode would leave it out of its tasks unseen. --triage and
+    --sentry only enqueue a request and read no task. --migrate-tmux reads them, but
     the updater runs it before migrate-tasks, so refusing it would fail the
     deploy; it leaves a legacy file out (state.scan) and unchanged."""
-    if args.triage or args.migrate_tmux:
+    if any((args.triage, args.sentry, args.migrate_tmux)):
         return
     try:
         legacy = pending(state_dir)

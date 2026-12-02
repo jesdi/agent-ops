@@ -26,6 +26,7 @@ from dispatcher.config import (Config, apply_stored_models, by_project, policy_f
                                referenced_providers, routed_providers,
                                stranded, with_models)
 from dispatcher.convergence import pass_lock
+from dispatcher.launch_choice import entry_stage
 from dispatcher.lifecycle import OPERATOR_INTENTS, Reject, decide, operator_event
 from dispatcher.models import (ModelPolicy, candidates, override_allowed,
                                override_refusal, parse_entry,
@@ -331,8 +332,9 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
     def _candidate_choices(reading: RequestReading, repository, row):
         policy = _policy(reading, repository.name)
         track = track_from_labels(list(row.get("labels") or []), policy)
+        stage = entry_stage(list(row.get("labels") or []))
         return [e.model_id for e in candidates(
-            policy, track, "spec", order=reading.order)]
+            policy, track, stage.value, order=reading.order)]
 
     def _candidate_model(reading: RequestReading, repository, row):
         return _candidate_choices(reading, repository, row)[0]
@@ -397,6 +399,7 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
         return read_model.build_board_snapshot(
             tasks, capacity=reading.config.capacity,
             onboarding_running=sources.onboarding_running(),
+            held_units=sources.intake_running(),
             models={(t.repository, t.issue): _model_for(reading, t) for t in tasks},
             pinned_tracks={(t.repository, t.issue): _pinned_track(reading, t) for t in tasks},
             events=sources.events_tail(EVENTS_SCAN_LIMIT), queues=[],
@@ -425,7 +428,7 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
         reading = _reading(with_usage=True)
         tasks = sources.tasks()
         usage = _usage_view(reading)
-        claims_paused, triage_running = sources.triage_state()
+        claims_paused, held_units = sources.triage_state()
         queues, stale_any = _board_queues(sources, project_members)
         mail = sources.undelivered_counts()
         heartbeat = sources.pass_heartbeat()
@@ -441,7 +444,8 @@ def create_app(boot: Config, sources, sse_interval: float = 1.0,
             usage=usage,
             queues=queues, queue_stale=stale_any,
             # One session-layer probe for both signals (cf. dispatcher run_pass).
-            claims_paused=claims_paused, triage_running=triage_running,
+            paused_by=sources.claims_paused_by() if claims_paused else None,
+            held_units=held_units,
             undelivered=_board_undelivered(tasks, mail),
             wake_blocked=sources.wake_blocked_issues(),
             admissions=_board_admissions(reading, tasks),

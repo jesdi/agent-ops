@@ -85,6 +85,10 @@ flowchart LR
 flowchart LR
     queued["Queued"] --> gate{"Usage (pace) &<br/>capacity gate"}
     gate --> spec["Spec stage<br/>(proposal, spec)"]
+    gate -. "Sentry bug, not yet reproduced" .-> reproduce["Reproduce stage<br/>(read-only)"]
+    reproduce -- reproduced --> spec
+    reproduce -- "not-reproduced: closed, Wont do" --> wont(["Done, not planned"])
+    wont -. "reopen, remove label, Ready + auto" .-> gate
     spec --> plan["Plan stage<br/>(design, tickets)"]
     plan --> review{"Plan review gate<br/>(from your phone)"}
     plan -- "gate skip" --> implement
@@ -106,7 +110,7 @@ flowchart LR
   launches a Claude Code session for it. Capacity is box-wide: work already in
   flight runs first, then each free unit goes to the repository with the fewest
   active tasks.
-- **Staged pipeline** — each task moves through **spec → plan → implement (one session works every ticket) → review**,
+- **Staged pipeline** — each task moves through **spec → plan → implement (one session works every ticket) → review** (a claimed bug filed from Sentry that is not yet labelled `reproduced` or `not-reproduced` starts in a read-only **reproduce** stage instead of spec),
   each stage a fresh session whose only input is the previous stage's committed
   artifact. The plan stage pauses at one human review gate, where you read
   the spec and the plan, before implementation spends real tokens on them. The dispatcher skips that gate
@@ -189,6 +193,67 @@ gh label create human-required --repo OWNER/REPO \
   --description "Needs heavy human interaction; not agent-ready" --force
 ```
 
+### Sentry intake
+
+The intake judges the for-review issues of every project with a `sentry:` block
+in a headless Claude session, files or archives them, and sends one Telegram
+report per project. `agent-ops-sentry.timer` runs `--sentry`, which queues
+`<state_dir>/sentry-request.json`. A dispatcher pass then opens a herdr tab
+`sentry` that runs `--sentry-run`, once a capacity unit is free and the usage
+gate admits an Anthropic model. A queued request pauses new claims, a running
+intake holds one unit, and a request not started within 2 h is dropped and
+reported. The console's Services page pauses, resumes, schedules and runs it
+(Run now on a pending or running intake queues nothing, and says so only in the
+service's log).
+
+What a deployment (agent-ops-infra) provides:
+
+- **Session image:** Node >= 22.15 and `@sentry/mcp-server` 0.51.0, installed so
+  that `sentry-mcp` is on `PATH`. Nothing is downloaded at run time.
+- **Secrets**, as `.cred` files like the App's: `SENTRY_READ_TOKEN` (`org:read
+  project:read event:read`) and `SENTRY_WRITE_TOKEN` (`event:write`, never given
+  to the session), from two Sentry internal integrations, plus the GitHub App
+  and Telegram secrets. The App must reach every mapped repository.
+- **Models:** only the Anthropic entries of the global `models.triage`.
+- **Units:** `agent-ops-sentry.service` (oneshot: the dispatcher with
+  `--sentry`, configured like `agent-ops-triage.service`) and
+  `agent-ops-sentry.timer`. The runner takes no credential from the unit or the
+  tab: it decrypts the `.cred` files above (`GITHUB_APP_ID`,
+  `GITHUB_APP_PRIVATE_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and both
+  Sentry tokens) itself. An entry in `secrets.tpl` alone is not known to be
+  enough.
+- **`services.yaml`:** a `sentry` entry, paused at first:
+
+  ```yaml
+  sentry:
+    name: Sentry intake
+    description: Judges the new Sentry issues.
+    schedule: {daily: "05:00", tz: Europe/Madrid}
+    paused: true
+  ```
+
+**Rollout.** Deploying either side alone fails: this release rejects a
+`services.yaml` without `sentry`, and the previous release rejects one with it.
+If the app goes first, the heartbeat's schedule (`_pass_schedule`) also falls
+back to a 5-minute interval without saying so. `sync-services.sh` is not in this
+repository, so check first whether it skips a mismatched config; otherwise
+deploy both together with the timers stopped.
+
+**Before the job is unpaused**, run these live checks on a throwaway Sentry
+issue with the real tokens and image: list it, add a note (as the integration),
+mark reviewed, archive it, and read it through the MCP under `dontAsk`. Check
+that the MCP's feedback tool is refused. The API region of a non-US organization
+is unverified too.
+
+Each session's files stay in `<state_dir>/sentry-runs/`; the intake's records
+are in `<state_dir>/sentry/`.
+
+**Digest:** after queueing, `--sentry` sends one Telegram digest a UTC day of the issues
+closed as not planned with `not-reproduced` that no earlier digest listed (repository,
+number, title, link, Sentry permalink from the issue's marker). A quiet day sends
+nothing; a failed read or send marks nothing delivered, so the next run retries.
+Over 4,096 characters it goes as numbered messages. State: `<state_dir>/sentry/digest.json`.
+
 ## Two ways to drive it from your phone
 
 **Web console** (`web/` + `frontend/`) — the board view above, plus per-task
@@ -223,7 +288,7 @@ are never forceable).
 | `web/`          | FastAPI backend for the console (board, usage, terminal WS)  |
 | `frontend/`     | React SPA — board, task pages, queue, failures, history      |
 | `telegram/`     | Outbound notifications/digests and inbound reply handling    |
-| `prompts/`      | Stage prompts (spec, plan, implement, review, address-review) and the triage prompt   |
+| `prompts/`      | Stage prompts (reproduce, spec, plan, implement, review, address-review) and the triage prompt   |
 | `tests/`        | pytest suite                                                 |
 | `targets.example.yaml` | Template for the box-local `targets.yaml` (capacity, thresholds, model policy, projects) |
 
@@ -297,6 +362,34 @@ Deployments may set `AGENT_OPS_COMMAND_WRAPPER` to an executable path that
 prepares credentials and then executes its arguments. Without it, sessions call
 Podman directly. Use `AGENT_OPS_SESSION_IMAGE` to select your session image.
 Never put credentials in a targets file; supply them through your secret manager.
+
+### Reproduce stage
+
+A claimed issue labelled `sentry-source` with neither `reproduced` nor
+`not-reproduced` starts in the read-only `reproduce` stage instead of `spec`. Its
+session follows `diagnosing-bugs`, changes no product code and runs on a model
+from `models.reproduce`; every token it gets has read permissions only and its
+token directory holds no commit-signing key. The stage name is saved in the task
+file, and it stays there when the task finishes or is canceled, so a release from
+before it cannot load such a file and stops claiming. Before a rollback, every
+task in `reproduce` must finish or be canceled, then every task file still naming
+the stage must leave the state dir (with the dispatcher stopped):
+
+```sh
+cd ~/agent-ops-state && mkdir -p reproduce-archive
+grep -l '"stage": "reproduce"' task-*.json | xargs -r mv -t reproduce-archive/
+```
+
+Move them back after rolling forward again. A task file written before this stage
+still loads (its `attempt` is empty).
+
+With outcome `not-reproduced` the issue gets the attempts comment and the
+`not-reproduced` label, is closed as not planned and its card moves to Wont do;
+the task's artifacts are collected, its worktree and local branch are removed and
+it ends as done. To re-arm it, reopen the issue, remove the `not-reproduced` label
+and move the card to Ready; the issue must still have `auto`. The next claim then
+runs `reproduce` again while the done task is kept. It is refused, and reported
+once, while the old worktree or branch still exists.
 
 ### Migrating task files
 

@@ -26,6 +26,9 @@ def _run(args: list[str], cwd: str | None = None,
 
 
 _project_env = board.project_env
+# How `gh api` ends its error line for GitHub's own 404 answer, as in
+# "gh: Not Found (HTTP 404)". A network error can name a path with 404 in it.
+_NOT_FOUND = re.compile(r"^gh: .*\(HTTP 404\)$", re.MULTILINE)
 
 
 def _board_gh(args: list[str]) -> str:
@@ -180,9 +183,39 @@ class GitHubClient:
         return rows
 
     def _issues(self, repository: Repository) -> list[dict]:
-        """Every issue of `repository`, open and closed (board.repo_issues),
+        return self.repo_issues(repository.repo)
+
+    def repo_issues(self, repo: str) -> list[dict]:
+        """Every issue of `repo`, open and closed, no PRs (board.repo_issues),
         read with the stored auth."""
-        return board.repo_issues(repository.repo, self._gh.repo(repository.repo))
+        return board.repo_issues(repo, self._gh.repo(repo))
+
+    def closed_issues(self, repo: str) -> list[dict]:
+        """The closed `not-reproduced` issues of `repo` (board.closed_issues), read on the
+        pass's credential. A repository the App doesn't reach is a failed read."""
+        if self.auth.env(repo) is None:
+            raise OSError(f"the GitHub App does not reach {repo}")
+        return board.closed_issues(repo, self._gh.repo(repo))
+
+    def repo_issue(self, repo: str, number: int) -> dict | None:
+        """Issue `number` of `repo` as `repo_issues` lists it, read by number,
+        so no listing lag hides it; None only when GitHub answers 404."""
+        try:
+            issue = json.loads(self._host(repo, ["gh", "api", f"repos/{repo}/issues/{number}"]))
+        except subprocess.CalledProcessError as e:
+            if _NOT_FOUND.search(e.stderr or ""):
+                return None
+            raise
+        return {"number": issue["number"], "state": issue["state"].upper(),
+                "body": issue.get("body") or "",
+                "labels": [label["name"] for label in issue["labels"]]}
+
+    def comments(self, repo: str, number: int) -> list[str]:
+        """The bodies of every comment on issue `number`."""
+        pages = json.loads(self._host(repo, [
+            "gh", "api", f"repos/{repo}/issues/{number}/comments?per_page=100",
+            "--paginate", "--slurp"]))
+        return [comment.get("body") or "" for page in pages for comment in page]
 
     def reconcile_board(self, repositories: list[Repository], tracks) -> project_board.Synced:
         """Future issues keep arriving (#230 D8): one project's open issues
@@ -269,12 +302,14 @@ class GitHubClient:
 
     # -- write side --------------------------------------------------------
 
-    def create_issue(self, repo: str, title: str, body: str) -> int:
+    def create_issue(self, repo: str, title: str, body: str,
+                     labels: tuple[str, ...] = ()) -> int:
         if self.dry_run:
             print(f"[dry-run] create_issue on {repo}: {title}")
             return 0
         out = self._host(repo, ["gh", "issue", "create", "--repo", repo,
-                    "--title", title, "--body", body])
+                    "--title", title, "--body", body,
+                    *(arg for label in labels for arg in ("--label", label))])
         return int(out.strip().rstrip("/").rsplit("/", 1)[-1])
 
     def set_status(self, repository: Repository, issue: int, status: str) -> None:
@@ -309,6 +344,17 @@ class GitHubClient:
         self._host(repository.repo, ["gh", "issue", "edit", str(issue),
               "--repo", repository.repo, "--add-label", label])
 
+    def remove_label(self, repository: Repository, issue: int, label: str) -> None:
+        if self.dry_run:
+            print(f"[dry-run] remove_label #{issue} -{label}")
+            return
+        self._host(repository.repo, ["gh", "issue", "edit", str(issue),
+              "--repo", repository.repo, "--remove-label", label])
+
+    def find_comment(self, repository: Repository, issue: int, marker: str) -> str | None:
+        """The body of the first comment of the issue that contains `marker`."""
+        return next((b for b in self.comments(repository.repo, issue) if marker in b), None)
+
     def comment(self, repository: Repository, issue: int, body: str) -> None:
         if self.dry_run:
             print(f"[dry-run] comment #{issue}: {body}")
@@ -322,6 +368,14 @@ class GitHubClient:
             return
         self._host(repo, ["gh", "issue", "close", str(number), "--repo", repo,
               "--reason", "completed"])
+
+    def close_not_planned(self, repository: Repository, issue: int) -> None:
+        """Close the issue as not planned, without a comment."""
+        if self.dry_run:
+            print(f"[dry-run] close_not_planned #{issue}")
+            return
+        self._host(repository.repo, ["gh", "issue", "close", str(issue), "--repo",
+                                     repository.repo, "--reason", "not planned"])
 
     def claim(self, repository: Repository, cand: Candidate) -> None:
         if self.dry_run:

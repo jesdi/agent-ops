@@ -76,6 +76,29 @@ def _claude_args(model: str, effort: str, output: tuple[str, ...] = ('text',)) -
             *(['--effort', effort] if effort else [])]
 
 
+# The Sentry intake session's whole toolbox. A read-only Sentry token does not
+# hide the MCP's write tools: this allowlist is what keeps the session off them.
+INTAKE_MCP_TOOLS = ("get_issue_details", "get_event_stacktrace", "get_issue_breadcrumbs",
+                    "get_issue_activity", "get_issue_tag_values")
+
+
+# The session mounts the runtime home (the Claude login) and holds tokens in its
+# env: its file tools are denied both, whatever --restricted already confines.
+INTAKE_DENIED = ("Read(//root/.claude/**)", "Edit(//root/.claude/**)", "Read(//proc/**)")
+
+
+def claude_intake_args(model: str, effort: str, mcp_config: str, server: str) -> list[str]:
+    """A headless intake turn: Read, Write and the `server` MCP's read tools.
+    Never --safe-mode, which disables MCP servers."""
+    allowed = ["Read", "Write", *(f"mcp__{server}__{t}" for t in INTAKE_MCP_TOOLS)]
+    return [CLAUDE.cli, '-p', '--model', model, '--restricted', '--strict-mcp-config',
+            '--mcp-config', mcp_config, '--setting-sources', '',
+            '--tools', 'Read,Write', '--permission-mode', 'dontAsk',
+            '--allowedTools', ','.join(allowed),
+            '--disallowedTools', ','.join(INTAKE_DENIED), '--no-session-persistence',
+            *(['--effort', effort] if effort else [])]
+
+
 def _claude_text(event: dict) -> str:
     delta = event.get("event", {}).get("delta", {}) if event.get("type") == "stream_event" else {}
     return delta.get("text", "") if delta.get("type") == "text_delta" else ""

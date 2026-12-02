@@ -48,6 +48,7 @@ class ModelsSetting(BaseModel):
     """The `models:` block with structured entries. models.parse_block
     validates it; this only fixes the shape."""
     triage: list[EntrySetting]
+    reproduce: list[EntrySetting]   # [] = not written: reproduce runs the triage list
     untracked: str
     tracks: dict[str, TrackSetting]
     pinned: list[str]
@@ -56,7 +57,8 @@ class ModelsSetting(BaseModel):
     @classmethod
     def of(cls, policy: ModelPolicy) -> ModelsSetting:
         return cls(
-            triage=_settings(policy.triage), untracked=policy.untracked,
+            triage=_settings(policy.triage), reproduce=_settings(policy.reproduce),
+            untracked=policy.untracked,
             tracks={t.name: TrackSetting(when=t.when, plan_review=t.plan_review,
                                          **{s: _settings(t.stages[s]) for s in STAGES})
                     for t in policy.tracks.values()},
@@ -72,6 +74,8 @@ class ModelsSetting(BaseModel):
                                  for s in STAGES}}
                        for name, t in self.tracks.items()},
             "pinned": self.pinned}
+        if self.reproduce:
+            raw["reproduce"] = _texts(self.reproduce, "reproduce:")
         if self.review_second is not None:
             raw["review_second"] = self.review_second.text("review_second:")
         return raw

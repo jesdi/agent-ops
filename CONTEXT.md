@@ -20,9 +20,10 @@ over the target. `workspace.write_worktree_file` is the symlink-safe worktree
 variant and remains separate.
 
 **Triage probe cache**:
-The five-second, per-`Sources` cache of `triage.running()` used by the board.
-It stores a failed probe as `False`, uses the injected clock, and leaves the
-triage request file readable on every board load.
+The five-second, per-`Sources` cache of `jobs.Held` (whether the triage sweep
+and the Sentry intake run), used by the board. It stores a failed
+probe as not running, uses the injected clock, and leaves the request files
+readable on every board load.
 
 **Dark usage**:
 A dispatcher pass whose usage fetch returns no providers or only providers
@@ -161,9 +162,11 @@ The fixed 1800-second `containers.SETUP_TIMEOUT` shared by the setup container's
 60-second limit and preserves the original failure and partial setup log.
 
 **Stage**:
-One step of a task's lifecycle (spec → plan → implement → review → pr-open →
+One step of a task's lifecycle ([reproduce →] spec → plan → implement → review → pr-open →
 address-review), each executed by a fresh session whose
-only input is the previous stage's artifact. Spec: stage 1 of `to-openspec`
+only input is the previous stage's artifact. Reproduce: read-only, for a
+claimed `sentry-source` bug with no outcome label; read-only token, no code
+change (`models.reproduce`). Spec: stage 1 of `to-openspec`
 writes `proposal.md` and `spec.md`; no gate. Plan: checks that stage 1,
 runs stage 2 (`design.md`, tickets), then waits at the plan review gate
 unless the gate skip applies. Implement: one `implement-spec` session works
@@ -192,6 +195,25 @@ An operator-named kind of work (`trivial`, `standard`, `security`) defined in
 Triage picks the track for the spec stage (label `track:<name>`); the spec
 session picks it for plan, implement and review and writes it in its signal.
 _Avoid_: tier, profile, rule
+
+**Sentry intake**:
+The daily job that judges the unresolved for-review issues of the Sentry
+projects a project's `sentry:` block maps (org, plus Sentry project slug ->
+repository), and files, archives or links each one. It runs `models.triage`.
+Its timer only queues `sentry-request.json`; a dispatcher pass launches the
+runner, which holds `sentry/intake.lock` and one capacity unit while it runs.
+A project without the block is never read from Sentry.
+_Avoid_: Sentry triage sweep (the triage sweep is the nightly backlog one)
+
+**Reproduce stage**:
+The stage before `spec` for an issue labelled `sentry-source` that carries
+neither `reproduced` nor `not-reproduced`: the session tries to trigger the bug
+and adds one of the two. It runs `models.reproduce`, or the policy's own
+triage list when that is not written; it has no track, so no pin applies. An
+outcome of `not-reproduced` closes the issue as not planned (card in Wont do) and
+ends the task as done. To re-arm it, the operator reopens the issue, removes the
+`not-reproduced` label and moves the card to Ready; the issue must have `auto`, and
+the next claim runs `reproduce` again.
 
 **Pinned track**:
 A track named in `models.pinned`. Required pace, the session-bound rule and a
@@ -464,7 +486,7 @@ weekly window or unavailable usage is never session-bound.
 **Priority mode**:
 The one box-wide choice of which provider's entries are tried first on every
 list the box routes (the stage lists of every track, of every project's own
-policy, and the triage list): `auto`, or the name of a provider. A provider's
+policy, the triage list and the reproduce lists): `auto`, or the name of a provider. A provider's
 name puts its entries first and the rest after, each group in written order,
 and the session-bound rule is not applied; `auto` orders by session-bound,
 then required pace. It only orders: the usage gate still decides what may
@@ -477,7 +499,7 @@ it reads as `auto` and the file is left as it is.
 _Avoid_: preferred provider, default provider
 
 **Model settings**:
-The `models:` block (triage list, tracks, untracked, pinned, review_second)
+The `models:` block (triage list, reproduce list, tracks, untracked, pinned, review_second)
 as stored from the console's Settings page in
 `<state_dir>/model-settings.json` (`dispatcher/model_settings.py`). When
 present it replaces the targets.yaml block for the dispatcher, triage and the

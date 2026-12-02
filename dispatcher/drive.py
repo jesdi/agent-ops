@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from dispatcher import execution_overrides, github_app, messages, relogin
+from dispatcher import execution_overrides, github_app, messages, relogin, reproduction
 from dispatcher.artifacts import (REVIEW_PAGE, TICKETS_DIR, check_spec, check_tickets,
                                   count_open_questions, page_revision, plan_revision,
                                   stamp_console_link)
@@ -20,8 +20,8 @@ from dispatcher.classify import (BackgroundView, Observation, Reads, artifact_pa
 from dispatcher.config import Config, Repository, policy_for
 from dispatcher.deps import Admit, Deps
 from dispatcher.executor import _Turn, _apply, _look
-from dispatcher.launch_choice import _choose_launch, _execution_override_for
-from dispatcher.lifecycle import Event, EventType, Stranded, Woken
+from dispatcher.launch_choice import Launch, _choose_launch, _execution_override_for, entry_stage
+from dispatcher.lifecycle import Event, EventType, Ranked, Stranded, Woken
 from dispatcher.models import ModelPolicy, Order, track_gone
 from dispatcher.stage_launch import _grace_elapsed, _park_for_login, _signal_of, _url
 from dispatcher.state import (UNREADABLE_TASK_FILE, Stage, StageSignal, TaskState,
@@ -81,6 +81,24 @@ def _oldest_first(cfg: Config):
     repository-list order so a pass is deterministic."""
     rank = {t.name: i for i, t in enumerate(cfg.repositories)}
     return lambda t: (t.updated_at, rank[t.repository])
+
+
+def _unfinished(cfg: Config) -> Callable[[TaskState], bool]:
+    """A failed reproduce task whose saved outcome is `not-reproduced`: its issue may be
+    closed by now, so no ranking will ever bring it back to finish."""
+    def wants(task: TaskState) -> bool:
+        if task.status.kind is not Kind.FAILED or task.stage is not Stage.REPRODUCE:
+            return False
+        record = reproduction.load(cfg.state_dir, task)
+        return record is not None and record["outcome"] == reproduction.NOT_REPRODUCED
+    return wants
+
+
+def _wake_unfinished(cfg: Config, deps: Deps) -> None:
+    """Wake each such task to finish its saved outcome; reproduce does not run again."""
+    for repository, task in _admission_candidates(cfg, _unfinished(cfg)):
+        turn = _Turn(cfg, deps, repository, admit=None, order=None, dry_run=False)
+        _apply(turn, task, Event(EventType.CANDIDATE_RANKED, Ranked(False, task.labels)))
 
 
 def _wake_reached(cfg: Config, deps: Deps) -> None:
@@ -231,7 +249,7 @@ def _attach(turn: _Turn, task: TaskState, event: Event) -> None:
 
 
 def _observed(turn: _Turn, task: TaskState) -> tuple[TaskState, Event | None]:
-    signal = _signal_of(task)
+    signal = _signal_of(task) or _saved_report(turn.cfg, task)
     policy = policy_for(turn.cfg, turn.repository)
     task, turn.signal = _adopt_track(turn.cfg, policy, task, signal, turn.dry_run)
     if task.status.kind is Kind.WAKING:
@@ -239,29 +257,70 @@ def _observed(turn: _Turn, task: TaskState) -> tuple[TaskState, Event | None]:
     return task, classify(_observation(turn, task, policy))
 
 
+def _saved_report(cfg: Config, task: TaskState) -> StageSignal | None:
+    """The `done` of a reproduce task whose worktree is gone after its `not-reproduced`
+    outcome was saved: the finish was cut short after the teardown."""
+    record = reproduction.load(cfg.state_dir, task) if task.stage is Stage.REPRODUCE else None
+    if record is None or record["outcome"] != reproduction.NOT_REPRODUCED:
+        return None
+    return StageSignal(stage="reproduce", status="done", outcome=record["outcome"])
+
+
 def _launch_due(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Event | None:
     """A waking task: resume-admitted once its next launch (state.next_stage)
-    is, nothing while it is denied, parked when the config strands it."""
-    why = track_gone(policy, task.track)
+    is, nothing while it is denied, parked when the config strands it. A reproduce
+    task with an outcome to finish launches spec for it, or parks; reproduce is
+    not launched again."""
     stage = _wake_stage(task)
-    launch = None
-    if not why:
-        launch, _bypass, why = _choose_launch(turn.cfg, turn.repository, task, stage,
-                                              turn.admit, turn.order,
-                                              _wake_override(turn, task, stage))
+    finish = _reproduce_finish(turn, task, stage)
+    if _finish_parks(task, finish):
+        return _wake_room(turn, task, finish)   # parks: nothing launches
+    if finish is not None:
+        stage = Stage.SPEC
+    launch, why = _due_launch(turn, task, stage, policy)
     if why:
         return Event(EventType.TRACK_UNCONFIGURED, Stranded(config_note(why), login=""))
     if launch is None:
         return None
     turn.launches[stage] = launch
-    return _wake_room(turn, task)
+    return _wake_room(turn, task, finish)
+
+
+def _finish_parks(task: TaskState, finish: reproduction.Reproduction | None) -> bool:
+    """A reproduce task parks on a `not-reproduced` outcome to finish, or on an
+    outcome a run already published."""
+    if finish is None:
+        return _outcome_published(task)
+    return finish.outcome != reproduction.REPRODUCED
+
+
+def _due_launch(turn: _Turn, task: TaskState, stage: Stage,
+                policy: ModelPolicy) -> tuple[Launch | None, str]:
+    """The launch of `stage` the wake may start, else why the config strands it."""
+    why = track_gone(policy, task.track, stage.value)
+    if why:
+        return None, why
+    launch, _bypass, why = _choose_launch(turn.cfg, turn.repository, task, stage,
+                                          turn.admit, turn.order,
+                                          _wake_override(turn, task, stage))
+    return launch, why
+
+
+def _reproduce_finish(turn: _Turn, task: TaskState,
+                      stage: Stage) -> reproduction.Reproduction | None:
+    """The valid outcome a reproduce task woken after its session reported, or
+    after its outcome was saved, is to finish."""
+    if stage is not Stage.REPRODUCE or task.stage is not Stage.REPRODUCE:
+        return None
+    found = reproduction.read(turn.cfg.state_dir, task, turn.signal)
+    return found if found is not None and found.ok else None
 
 
 def _wake_stage(task: TaskState) -> Stage:
-    """The stage a wake launches: its next one, spec for a claim held back
-    before its first launch."""
+    """The stage a wake launches: its next one, the entry stage of its labels
+    for a claim held back before its first launch."""
     stage = Stage(next_stage(task))
-    return Stage.SPEC if stage is Stage.QUEUED else stage
+    return entry_stage(task.labels) if stage is Stage.QUEUED else stage
 
 
 def _wake_override(turn: _Turn, task: TaskState,
@@ -272,7 +331,8 @@ def _wake_override(turn: _Turn, task: TaskState,
                                        task.resume_model_override, task.resume_bypass_usage)
 
 
-def _wake_room(turn: _Turn, task: TaskState) -> Event | None:
+def _wake_room(turn: _Turn, task: TaskState,
+               finish: reproduction.Reproduction | None = None) -> Event | None:
     """An admitted wake with no capacity or slot stays waking and says so
     once (WakeBlocked): no event while its marker stands."""
     blocked = _no_room(turn.cfg, task)
@@ -280,7 +340,16 @@ def _wake_room(turn: _Turn, task: TaskState) -> Event | None:
         _clear_wake_blocked(turn.cfg.state_dir, task.repository, task.issue)
     elif _wake_blocked_path(turn.cfg.state_dir, task.repository, task.issue).exists():
         return None
-    return Event(EventType.RESUME_ADMITTED, Woken(blocked=blocked))
+    return Event(EventType.RESUME_ADMITTED,
+                 Woken(blocked=blocked, reproduce=_wake_stage(task) is Stage.REPRODUCE,
+                       finish=finish, published=finish is None and _outcome_published(task)))
+
+
+def _outcome_published(task: TaskState) -> bool:
+    """A reproduce task whose issue carries an outcome label, though no outcome of
+    this attempt is saved: a run published it and its record is gone."""
+    return task.stage is Stage.REPRODUCE and bool(
+        set(task.labels) & {reproduction.REPRODUCED, reproduction.NOT_REPRODUCED})
 
 
 def _no_room(cfg: Config, task: TaskState) -> str:
@@ -291,7 +360,7 @@ def _no_room(cfg: Config, task: TaskState) -> str:
         return UNREADABLE_TASK_FILE
     others = [t for t in all_tasks
               if (t.repository, t.issue) != (task.repository, task.issue)]
-    if box_free(cfg.capacity, others, triage_running=False) <= 0:
+    if box_free(cfg.capacity, others, held_units=0) <= 0:
         return "capacity full"
     if allocate_slot(all_tasks, max_slots(cfg.capacity)) is None:
         return "no free slot"
@@ -312,7 +381,7 @@ def _observation(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Observati
         task=task, signal=turn.signal, alive=alive,
         waiting=has_waiting(cfg.state_dir, task.repository, task.issue),
         idle=idle, stall_after=stall_after, background=view, now=time.time(),
-        poke_cap=cfg.background_wait_seconds, gone=track_gone(policy, task.track),
+        poke_cap=cfg.background_wait_seconds, gone=track_gone(policy, task.track, task.stage.value),
         grace_elapsed=_grace_elapsed(cfg, task), caps=cfg.loop_caps,
         tracks=frozenset(policy.tracks),
         gate_free=frozenset(n for n, t in policy.tracks.items() if not t.plan_review),
@@ -328,12 +397,19 @@ def _stamp_and_read(turn: _Turn, task: TaskState) -> Reads:
     entry = _READS.get(signal.status) if signal is not None else None
     if entry is None:
         return Reads()
+    if task.stage is Stage.REPRODUCE and signal.status == "done":
+        return Reads(reproduction=reproduction.read(turn.cfg.state_dir, task, signal))
     reader, arms = entry
+    if arms:
+        _stamp(turn, task, signal)
+    return reader(task, signal)
+
+
+def _stamp(turn: _Turn, task: TaskState, signal: StageSignal) -> None:
     # An answers park without a page arms no request: nothing to stamp.
-    if arms and signal.artifact and not turn.dry_run:
+    if signal.artifact and not turn.dry_run:
         stamp_console_link(task.worktree, signal.artifact, turn.cfg.console_url,
                            task.repository, task.issue)
-    return reader(task, signal)
 
 
 def _ready_reads(task: TaskState, signal: StageSignal) -> Reads:

@@ -8,19 +8,17 @@ _ATTACH = "attach: `mosh agent-vps -- tmux attach -t task-{repository}-{issue}`"
 
 # Telegram's sendMessage hard limit is 4096 characters; over it the API
 # returns 400 and Notifier.send swallows the OSError — the whole message
-# vanishes. The triage report is the one variable-length message here (a line
-# per repo, per close suggestion, per rejection), so it is capped with room to
-# spare and says how many lines it dropped and where to read them.
+# vanishes. The triage and Sentry intake reports grow with what they report, so
+# they are capped with room to spare and say how many lines they dropped.
 TRIAGE_REPORT_LIMIT = 3900
 
 
-def _triage_report(lines: list[str], where: str) -> str:
-    head = "🧹 agent-ops triage"
+def _capped(head: str, lines: list[str], where: str = "") -> str:
+    """`head` and as many `lines` as fit, then how many were cut."""
     kept: list[str] = []
     used = len(head)
     for idx, line in enumerate(lines):
-        marker = (f"… {len(lines) - idx} more line(s) "
-                  f"(see {where})")
+        marker = f"… {len(lines) - idx} more line(s)" + (f" (see {where})" if where else "")
         if used + 1 + len(line) + 1 + len(marker) > TRIAGE_REPORT_LIMIT:
             kept.append(marker)
             break
@@ -38,7 +36,26 @@ def _listing(head: str, ctx: dict) -> str:
 
 
 def _triage(ctx: dict) -> str:
-    return _triage_report(list(ctx["lines"]), ctx.get("triage_dir") or "<state_dir>/triage/")
+    return _capped("🧹 agent-ops triage", list(ctx["lines"]),
+                   ctx.get("triage_dir") or "<state_dir>/triage/")
+
+
+def _sentry(ctx: dict) -> str:
+    return _capped(f"🛰 Sentry intake: {ctx['project']}", list(ctx["lines"]))
+
+
+DIGEST_TITLE_CHARS = 200
+
+
+def digest_entry(e: dict) -> str:
+    """One closed `not-reproduced` issue; its title is plain text, shortened."""
+    title = e["title"] if len(e["title"]) <= DIGEST_TITLE_CHARS else e["title"][:DIGEST_TITLE_CHARS - 1] + "…"
+    return f"• {e['repo']}#{e['number']} {title}\n{e['url']}\n{e['sentry']}"
+
+
+def _not_reproduced(ctx: dict) -> str:
+    part = f" ({ctx['part']}/{ctx['parts']})" if ctx["parts"] > 1 else ""
+    return f"🔍 Closed as not reproduced{part}\n\n" + "\n\n".join(map(digest_entry, ctx["entries"]))
 
 
 def _exam_link(ctx: dict) -> str:
@@ -114,6 +131,8 @@ _TEMPLATES = {
     "status": partial(_listing, "📟 agent-ops status"),
     "queue": partial(_listing, "📊 agent-ops queue"),
     "triage_report": _triage,
+    "sentry_report": _sentry,
+    "not_reproduced_digest": _not_reproduced,
 }
 
 

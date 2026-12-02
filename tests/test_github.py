@@ -855,3 +855,10 @@ def test_close_issue_closes_as_completed_and_dry_run_is_a_noop(monkeypatch):
     calls.clear()
     github.GitHubClient(dry_run=True).close_issue("o/r", 42)
     assert calls == []
+
+
+def test_find_comment_is_the_first_comment_that_carries_the_marker():
+    client = github.GitHubClient()
+    client.comments = lambda repo, number: ["plain", "a <!-- m:1 --> b", "again <!-- m:1 -->"]
+    assert client.find_comment(REPOSITORY, 7, "<!-- m:1 -->") == "a <!-- m:1 --> b"
+    assert client.find_comment(REPOSITORY, 7, "<!-- m:2 -->") is None

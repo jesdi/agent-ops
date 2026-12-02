@@ -12,6 +12,7 @@ const OPUS = entry('anthropic', 'claude-opus-5')
 const VIEW: ModelSettingsView = {
   models: {
     triage: [entry('anthropic', 'claude-sonnet-5', 'medium')],
+    reproduce: [],
     untracked: 'standard',
     tracks: {
       standard: {
@@ -98,7 +99,7 @@ it('adds a second review model on another provider, with no effort', async () =>
   renderWithProviders(<SettingsPage />)
   const user = userEvent.setup()
   const general = within(await screen.findByRole('region', { name: 'General' }))
-  await user.click(general.getAllByRole('button', { name: '+ Add model' })[1]!)
+  await user.click(general.getAllByRole('button', { name: '+ Add model' })[2]!)
   await user.type(screen.getByLabelText('Second review entry 1 model'), 'gpt-sol')
   expect(screen.queryByLabelText('Second review entry 1 effort')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Save' }))

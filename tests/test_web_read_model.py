@@ -99,7 +99,7 @@ def test_login_park_counts_towards_active_capacity():
     board = build_board(tasks, capacity=2, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     assert board.capacity.active == 1   # matches dispatcher.state.active()
     # #1 keeps its slot (a login park keeps its pane); #2 gave its back, and
@@ -119,7 +119,7 @@ def test_build_board_groups_and_counts():
         models={("alpha", 1): "a", ("alpha", 2): "b", ("alpha", 3): "c"},
         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
         queues=[], queue_stale=False,
-        claims_paused=False, triage_running=False, projects=PROJECTS, last_claimed={})
+        paused_by=None, held_units=0, projects=PROJECTS, last_claimed={})
     by_key = {c.key: c for c in board.columns}
     assert [c.issue for c in by_key["in-progress"].cards] == [1]
     assert [c.issue for c in by_key["parked"].cards] == [2]
@@ -149,8 +149,8 @@ def test_task_cards_carry_their_backlog_score():
     board = build_board(tasks, capacity=2, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=_scored_queue(("alpha", 1, 4.2)),
-                        queue_stale=False, claims_paused=False,
-                        triage_running=False, projects=PROJECTS, last_claimed={})
+                        queue_stale=False, paused_by=None,
+                        held_units=0, projects=PROJECTS, last_claimed={})
     card = {c.key: c for c in board.columns}["in-progress"].cards[0]
     assert card.score == 4.2
 
@@ -161,7 +161,7 @@ def test_task_card_score_is_none_when_not_in_ranking():
     board = build_board(tasks, capacity=2, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     assert {c.key: c for c in board.columns}["done"].cards[0].score is None
 
@@ -177,7 +177,7 @@ def test_cards_sort_by_score_descending_nulls_last_within_a_column():
         tasks, capacity=9, models={}, events=[],
         heartbeat=None, now=NOW, usage=USAGE_OK,
         queues=_scored_queue(("alpha", 1, 2.0), ("alpha", 3, 9.0)),
-        queue_stale=False, claims_paused=False, triage_running=False,
+        queue_stale=False, paused_by=None, held_units=0,
         projects=PROJECTS, last_claimed={})
     cards = {c.key: c for c in board.columns}["in-progress"].cards
     # 3 (9.0) then 1 (2.0), then the two null-score cards in issue order.
@@ -200,7 +200,7 @@ def test_board_reuses_snapshot_zones():
     board = build_board([], capacity=2, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     assert [(c.key, c.zone) for c in board.columns] == [
         (key, zone) for key, _, zone in COLUMNS]
@@ -238,7 +238,7 @@ def test_gate_parked_tasks_hold_neither_capacity_nor_a_slot():
     board = build_board(tasks, capacity=2, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     assert board.capacity.active == 1
     assert board.capacity.slots_used == 1   # not 2 — #2 gave its slot back
@@ -284,7 +284,7 @@ def test_flagged_cards_reconcile_with_the_capacity_count():
     board = build_board(tasks, capacity=3, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     flagged = [c for col in board.columns for c in col.cards
                if c.consuming_capacity]
@@ -601,31 +601,31 @@ def test_next_claim_counts_active_per_repository_for_the_pick():
 def test_next_claim_claims_paused():
     # claims-paused fires even when the queue has a will-claim candidate
     v = next_claim(HB, now=NOW, tasks=[], capacity=2, gate=GATE_OK,
-                   queues=[queue("alpha", [row(73)])], claims_paused=True,
+                   queues=[queue("alpha", [row(73)])], paused_by="triage sweep pending",
                    projects=PROJECTS, last_claimed={})
-    assert v.verdict == "claims-paused"
+    assert (v.verdict, v.blocked_by) == ("claims-paused", "triage sweep pending")
     assert v.next_pass_eta != ""
     # claims-paused wins over budget-blocked: both conditions skip claiming,
     # but triage pause is the more actionable operator signal
     v2 = next_claim(HB, now=NOW, tasks=[], capacity=2, gate=GATE_NO,
-                    queues=[queue("alpha", [row(73)])], claims_paused=True,
+                    queues=[queue("alpha", [row(73)])], paused_by="triage sweep pending",
                     projects=PROJECTS, last_claimed={})
     assert v2.verdict == "claims-paused"
 
 
-def test_next_claim_triage_running_reduces_effective_capacity():
+def test_next_claim_held_units_reduce_effective_capacity():
     # Without triage: capacity=1, no active tasks → will-claim normally
     assert next_claim(HB, now=NOW, tasks=[], capacity=1, gate=GATE_OK,
                       queues=[queue("alpha", [row(10)])],
                       projects=PROJECTS, last_claimed={}).verdict == "will-claim"
     # With triage: capacity=1, no active tasks → effective=0 → capacity-full
     v = next_claim(HB, now=NOW, tasks=[], capacity=1, gate=GATE_OK,
-                   queues=[queue("alpha", [row(10)])], triage_running=True,
+                   queues=[queue("alpha", [row(10)])], held_units=1,
                    projects=PROJECTS, last_claimed={})
     assert v.verdict == "capacity-full"
     # With triage: capacity=2, no active tasks → effective=1 > 0 → still claims
     v2 = next_claim(HB, now=NOW, tasks=[], capacity=2, gate=GATE_OK,
-                    queues=[queue("alpha", [row(10)])], triage_running=True,
+                    queues=[queue("alpha", [row(10)])], held_units=1,
                     projects=PROJECTS, last_claimed={})
     assert v2.verdict == "will-claim"
 
@@ -634,13 +634,13 @@ def test_next_claim_unknown_wins_over_new_gates():
     # unknown (missing heartbeat) overrides both new gates
     assert next_claim(None, now=NOW, tasks=[], capacity=2, gate=GATE_OK,
                       queues=[queue("alpha", [row(1)])],
-                      claims_paused=True, triage_running=True,
+                      paused_by="triage sweep pending", held_units=1,
                       projects=PROJECTS, last_claimed={}).verdict == "unknown"
     # unknown (stale heartbeat) also overrides
     stale = dict(HB, finished_at="2026-08-01T12:09:59+00:00")
     assert next_claim(stale, now=NOW, tasks=[], capacity=2, gate=GATE_OK,
                       queues=[queue("alpha", [row(1)])],
-                      claims_paused=True, triage_running=True,
+                      paused_by="triage sweep pending", held_units=1,
                       projects=PROJECTS, last_claimed={}).verdict == "unknown"
 
 
@@ -724,7 +724,7 @@ def test_build_board_merges_ghosts_next_claim_and_durations():
         models={("alpha", 7): "opus", ("alpha", 9): "opus"},
         events=events, heartbeat=HB, now=NOW, usage=USAGE_OK,
         queues=[queue("alpha", [row(7), row(73), row(74, blocked=True)])],
-        queue_stale=False, claims_paused=False, triage_running=False,
+        queue_stale=False, paused_by=None, held_units=0,
         projects=PROJECTS, last_claimed={})
     # ghosts: candidates only, minus in-flight; rank order preserved
     assert [g.number for g in queued(board).ghosts] == [73]
@@ -744,7 +744,7 @@ def test_build_board_degrades_without_events_or_heartbeat():
         [make_task(issue=7)], capacity=2, models={},
         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
         queues=[queue("alpha", [])], queue_stale=True,
-        claims_paused=False, triage_running=False, projects=PROJECTS, last_claimed={})
+        paused_by=None, held_units=0, projects=PROJECTS, last_claimed={})
     assert board.next_claim.verdict == "unknown"
     assert board.median_cycle_seconds is None
     assert queued(board).ghosts == [] and board.queue_stale is True
@@ -767,7 +767,7 @@ def test_build_board_cross_repository_ghost_not_suppressed():
         tasks, capacity=4, models={},
         events=[], heartbeat=HB, now=NOW, usage=USAGE_OK,
         queues=queues, queue_stale=False,
-        claims_paused=False, triage_running=False, projects=PROJECTS, last_claimed={})
+        paused_by=None, held_units=0, projects=PROJECTS, last_claimed={})
     ghost_repositories = [(g.number, g.repository) for g in queued(board).ghosts]
     assert (73, "beta") in ghost_repositories, \
         "beta#73 ghost missing — known set wrongly keyed on bare issue number"
@@ -783,7 +783,7 @@ def test_build_board_same_repository_still_excluded():
         tasks, capacity=4, models={},
         events=[], heartbeat=HB, now=NOW, usage=USAGE_OK,
         queues=[queue("alpha", [row(73), row(74)])], queue_stale=False,
-        claims_paused=False, triage_running=False, projects=PROJECTS, last_claimed={})
+        paused_by=None, held_units=0, projects=PROJECTS, last_claimed={})
     assert [g.number for g in queued(board).ghosts] == [74]
 
 
@@ -797,7 +797,7 @@ def test_next_claim_cross_repository_not_suppressed():
         queue("beta",  [row(73)]), # beta#73 should be claimable
     ]
     v = next_claim(HB, now=NOW, tasks=tasks, capacity=4, gate=GATE_OK,
-                   queues=queues, claims_paused=False, triage_running=False,
+                   queues=queues, paused_by=None, held_units=0,
                    projects=PROJECTS, last_claimed={})
     assert v.verdict == "will-claim"
     assert v.next_repository == "beta" and v.next_issue == 73
@@ -808,7 +808,7 @@ def test_next_claim_same_repository_still_skipped():
     tasks = [make_task(issue=73, repository="alpha", stage=Stage.IMPLEMENT)]
     queues = [queue("alpha", [row(73), row(74)])]
     v = next_claim(HB, now=NOW, tasks=tasks, capacity=4, gate=GATE_OK,
-                   queues=queues, claims_paused=False, triage_running=False,
+                   queues=queues, paused_by=None, held_units=0,
                    projects=PROJECTS, last_claimed={})
     assert v.verdict == "will-claim" and v.next_issue == 74
 
@@ -960,7 +960,7 @@ def test_card_carries_undelivered_count_and_blocked_flag():
                         events=[], heartbeat=None,
                         now=NOW,
                         usage=USAGE_OK, queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         undelivered={("alpha", 7): 3},
                         wake_blocked={("alpha", 7)}, projects=PROJECTS, last_claimed={})
     card = [c for col in board.columns for c in col.cards][0]
@@ -974,7 +974,7 @@ def test_capacity_view_reports_held_slots_and_derived_max():
                         events=[], heartbeat=None,
                         now=NOW,
                         usage=USAGE_OK, queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     assert board.capacity.slots_held == [0, 2]
     assert board.capacity.max_slots == 5
@@ -1003,7 +1003,7 @@ def test_slots_used_never_disagrees_with_the_lit_segments():
     board = build_board(tasks, capacity=2, models={},
                         events=[], heartbeat=None, now=NOW, usage=USAGE_OK,
                         queues=[], queue_stale=False,
-                        claims_paused=False, triage_running=False,
+                        paused_by=None, held_units=0,
                         projects=PROJECTS, last_claimed={})
     assert board.capacity.slots_held == [0]
     assert board.capacity.slots_used == len(board.capacity.slots_held)

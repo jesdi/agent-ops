@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dispatcher import exam_runner, exams
+from dispatcher import exam_runner, exams, herdr
 from tests.test_exam_generation import NOW, REPO
 from tests.test_exam_pushes import NEW
 from tests.webfakes import make_config
@@ -38,8 +38,8 @@ class Tabs:
 def tabs(monkeypatch):
     def use(alive=None):
         fake = Tabs(alive)
-        monkeypatch.setattr(exam_runner.herdr.Tab, "find", fake.find)
-        monkeypatch.setattr(exam_runner.herdr.Tab, "ensure", fake.ensure)
+        monkeypatch.setattr(herdr.Tab, "find", fake.find)
+        monkeypatch.setattr(herdr.Tab, "ensure", fake.ensure)
         return fake
     return use
 

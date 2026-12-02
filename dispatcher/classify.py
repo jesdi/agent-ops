@@ -12,6 +12,7 @@ from dispatcher.lifecycle import (Admission, Death, Event, EventType, Gate, Pane
 from dispatcher.loops import (Decision, Loop, ReportedRound, Retry, evaluate, retry_left,
                               unattended_rounds_used)
 from dispatcher.loops import Outcome as Rounds
+from dispatcher.reproduction import Reproduction
 from dispatcher.state import (BackgroundWait, LoopCaps, OperatorRequest, Stage, StageSignal,
                               TaskState, at_gate, operator_request)
 
@@ -32,6 +33,7 @@ class Reads(NamedTuple):
     page_questions: int | None = None       # question blocks on the prescribed page it names
     answers: tuple[str, str] | None = None  # (path, fingerprint) of an answers page
     approval: str = ""                      # the plan revision the operator approved
+    reproduction: Reproduction | None = None   # a reproduce `done`: saved, else checked
 
 
 def _not_looked(*_args):
@@ -236,7 +238,7 @@ def _report(o: Observation) -> Report:
         launches=o.look.launches(_launchable(t.stage, gate.at or gate.approved,
                                              o.signal.status)),
         login=o.look.login() if _may_park(o.signal.status, d, gate.armed) else "",
-        moved_on=_moved_on(o))
+        moved_on=_moved_on(o), reproduction=r.reproduction)
 
 
 def _moved_on(o: Observation) -> bool:
@@ -251,6 +253,7 @@ def _exhausted(d: Decision | None) -> bool:
 # The launches a report's rule may start, by (stage, at the gate, status):
 # the stage a rejected report retries, and the stage that follows.
 _LAUNCHABLE = {
+    (Stage.REPRODUCE, False, "done"): (Stage.SPEC, Stage.REPRODUCE),
     (Stage.SPEC, False, "done"): (Stage.SPEC, Stage.PLAN),
     (Stage.SPEC, False, "awaiting-review"): (Stage.SPEC,),
     (Stage.PLAN, False, "done"): (Stage.PLAN,),

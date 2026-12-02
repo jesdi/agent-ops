@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-JOBS = ("dispatcher", "update", "onboard", "keepalive", "codex-keepalive", "sweep", "digest", "triage")
+JOBS = ("dispatcher", "update", "onboard", "keepalive", "codex-keepalive", "sweep", "digest", "triage", "sentry")
 _DAILY = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 _TZ = re.compile(r"[A-Za-z0-9_+\-/]+")
 _KINDS = {"every", "daily", "calendar"}

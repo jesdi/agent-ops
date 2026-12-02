@@ -12,12 +12,11 @@ from dispatcher.state import TaskState
 from dispatcher.status import ended, occupies
 
 
-def box_free(capacity: int, tasks: list[TaskState], triage_running: bool) -> int:
+def box_free(capacity: int, tasks: list[TaskState], held_units: int) -> int:
     """Free capacity across the whole box. `tasks` must be every task, not
-    one repository's: capacity is one number shared by all repositories. A running
-    triage sweep holds a unit that occupies() cannot see (a herdr tab, not a
-    TaskState)."""
-    return capacity - sum(occupies(t.status) for t in tasks) - int(triage_running)
+    one repository's: capacity is one number shared by all repositories.
+    `held_units` are the units occupies() cannot see (jobs.Held)."""
+    return capacity - sum(occupies(t.status) for t in tasks) - held_units
 
 
 def open_tasks(tasks: list[TaskState]) -> list[TaskState]:
@@ -27,12 +26,12 @@ def open_tasks(tasks: list[TaskState]) -> list[TaskState]:
 
 
 def claim_room(capacity: int, max_open: int, tasks: list[TaskState],
-               triage_running: bool) -> int:
+               held_units: int) -> int:
     """How many NEW issues this pass may claim: free capacity, further
     capped so the box never holds more than `max_open` unfinished tasks.
     Woken work and PR feedback are not claims and ignore `max_open`; only
     the claim round and the console's forecast go through here."""
-    return min(box_free(capacity, tasks, triage_running),
+    return min(box_free(capacity, tasks, held_units),
                max_open - len(open_tasks(tasks)))
 
 
