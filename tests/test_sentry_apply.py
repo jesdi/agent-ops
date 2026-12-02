@@ -306,6 +306,22 @@ def test_an_issue_that_came_back_is_put_back_in_the_backlog(world):
     assert world.store().backlog_added(ORG, "4501") == NOW - timedelta(days=1)
 
 
+def test_an_issue_that_came_back_and_aged_out_stays_eligible(world):
+    # Its entry was dropped and its inbox entry expired before recovery found
+    # it escalating: it must not look as if it entered review today.
+    restore = fail_next_read_after(world, "archive")
+    assert world.apply(verdict("ignore")).pending
+    restore()
+    world.store().drop_backlog(ORG, "4501")
+    world.sentry.issues["4501"].update(status="unresolved", substatus="escalating", inbox=None)
+
+    assert world.resume().skipped
+    issue = world.sentry.issues["4501"]
+    added = world.store().backlog_added(ORG, "4501")
+    assert sentry_apply.eligible(issue, "pe-frontend", added, NOW)
+    assert sentry_apply.eligible(issue, "pe-frontend", added, NOW + timedelta(days=1))
+
+
 def test_a_second_escalation_is_told_from_the_first_by_its_inbox_date(world):
     def escalate(date):
         world.sentry.issues["4501"].update(

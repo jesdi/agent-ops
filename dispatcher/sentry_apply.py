@@ -220,9 +220,12 @@ def _is_archived(issue: dict) -> bool:
 def _back_since(job: _Job, issue: dict) -> datetime:
     """When an issue that came back entered review. Sentry clears for_review
     after about 7 days, so the backlog keeps it in line, and selection may
-    have dropped its entry while it was archived."""
-    return (entered_review(issue) or job.store.backlog_added(job.run.org, job.issue_id)
-            or job.run.now)
+    have dropped its entry while it was archived. With no date left, one out
+    of the inbox has aged out, so it stays eligible, not "entered today"."""
+    known = entered_review(issue) or job.store.backlog_added(job.run.org, job.issue_id)
+    if known:
+        return known
+    return job.run.now if issue.get("inbox") else job.run.now - AGED_OUT - timedelta(days=1)
 
 
 def _read_current(job: _Job) -> dict:
