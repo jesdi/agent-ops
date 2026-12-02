@@ -98,8 +98,12 @@ def override_refusal(picks: Mapping[str, str], stage: str, model_id: str) -> str
     return f"{what} runs on {fixed}; pick a model from {fixed}"
 
 
-def track_gone(policy: ModelPolicy, track: str) -> str:
-    """Why `track` cannot run under `policy`, "" when it can."""
+def track_gone(policy: ModelPolicy, track: str, stage: str) -> str:
+    """Why a launch of `stage` on `track` cannot run under `policy`, "" when it can.
+    The one rule of which stages read a track: `reproduce` runs before a track is
+    chosen, on the policy's own list (candidates), so no track strands it."""
+    if stage == "reproduce":
+        return ""
     if track not in policy.tracks:
         return f"track {track!r} is no longer configured (have {sorted(policy.tracks)})"
     return ""
@@ -115,7 +119,7 @@ def stranded(policy: ModelPolicy, track: str, picks: Mapping[str, str], stage: s
     for each task's next launch (state.next_stage), which is stricter: it
     cannot see a stage signal that moves the task on, nor a model override
     that replaces the pick, and a refused save is the safe mistake."""
-    gone = "" if stage == "reproduce" else track_gone(policy, track)   # reproduce reads no track
+    gone = track_gone(policy, track, stage)
     if gone:
         return gone
     provider = pick_provider(picks, stage)

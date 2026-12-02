@@ -19,7 +19,7 @@ from types import MappingProxyType
 from dispatcher import status as statuses
 from dispatcher.models import (FEEDBACK_PICK, IMPLEMENT_PICK, Entry,
                                ModelPolicy, Order, candidates, pick_provider,
-                               review_avoid)
+                               review_avoid, track_gone)
 from dispatcher.status import RUNNING, Cause, Kind, Status, ended, occupies
 
 
@@ -258,7 +258,7 @@ def launch_entries(t: TaskState, policy: ModelPolicy, order: Order,
     name yet (the stage that follows one just done); else next_stage."""
     stage = stage or next_stage(t)
     track = launch_track(t, policy)
-    if not track and stage != Stage.REPRODUCE.value:   # reproduce reads no track
+    if track_gone(policy, track, stage):
         return ()
     return candidates(policy, track, stage,
                       review_avoid(t.implement_providers, stage), order=order)

@@ -297,7 +297,7 @@ def _finish_parks(task: TaskState, finish: reproduction.Reproduction | None) -> 
 def _due_launch(turn: _Turn, task: TaskState, stage: Stage,
                 policy: ModelPolicy) -> tuple[Launch | None, str]:
     """The launch of `stage` the wake may start, else why the config strands it."""
-    why = "" if stage is Stage.REPRODUCE else track_gone(policy, task.track)
+    why = track_gone(policy, task.track, stage.value)
     if why:
         return None, why
     launch, _bypass, why = _choose_launch(turn.cfg, turn.repository, task, stage,
@@ -381,7 +381,7 @@ def _observation(turn: _Turn, task: TaskState, policy: ModelPolicy) -> Observati
         task=task, signal=turn.signal, alive=alive,
         waiting=has_waiting(cfg.state_dir, task.repository, task.issue),
         idle=idle, stall_after=stall_after, background=view, now=time.time(),
-        poke_cap=cfg.background_wait_seconds, gone="" if task.stage is Stage.REPRODUCE else track_gone(policy, task.track),
+        poke_cap=cfg.background_wait_seconds, gone=track_gone(policy, task.track, task.stage.value),
         grace_elapsed=_grace_elapsed(cfg, task), caps=cfg.loop_caps,
         tracks=frozenset(policy.tracks),
         gate_free=frozenset(n for n, t in policy.tracks.items() if not t.plan_review),
