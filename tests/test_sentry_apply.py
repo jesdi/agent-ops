@@ -496,3 +496,10 @@ def test_repo_issue_raises_a_network_error_that_names_404(monkeypatch):
     monkeypatch.setattr(github, "_run", fake_run)
     with pytest.raises(subprocess.CalledProcessError):
         github.GitHubClient().repo_issue("o/r", 404)
+
+
+def test_a_reason_with_a_nul_or_lone_surrogate_still_files(world):
+    world.apply(verdict("bug", reason="bad\0 \ud800 reason"))
+    body = world.body()
+    assert "\0" not in body and "| bad" in body
+    body.encode()   # no lone surrogate left

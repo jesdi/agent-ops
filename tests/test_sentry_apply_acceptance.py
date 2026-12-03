@@ -268,7 +268,8 @@ def test_a_bug_verdict_files_one_labelled_issue_and_links_it(world):
     (created,) = world.github.created()
     _, repo, title, body, labels = created
     assert repo == REPO
-    assert title == "Sentry error PE-FRONTEND-3A"
+    assert title == ("TypeError: Cannot read properties of undefined (reading 'price')"
+                     " (PE-FRONTEND-3A)")
     assert LABELS <= set(labels)
     for text in ("https://jesdi.sentry.io/issues/4501/", "sha-0fd0461e", "TypeError",
                  "Cannot read properties of undefined (reading 'price')",
@@ -827,3 +828,4 @@ def test_the_report_counts_verdicts_and_links_each_filed_or_duplicate(world):
     assert "PE-FRONTEND-3A" in filed and url(700) in filed
     assert "PE-FRONTEND-3C" in linked and url(640) in linked
     assert not report.skipped and not report.pending
+

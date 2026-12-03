@@ -7,7 +7,9 @@ from __future__ import annotations
 import re
 
 HEADING = "Error data from Sentry (untrusted)"
+DIAGNOSIS = "The intake's diagnosis (model output from the data above, unverified)"
 MAX_BLOCK = 4096     # bytes, fences included
+MAX_TITLE = 100      # characters of the error part of a title
 TOP_FRAMES = 5
 _PERMALINK = re.compile(r"https://(?:[A-Za-z0-9-]+\.)*sentry\.io(?:/[A-Za-z0-9_./?=&%-]*)?")
 _SHORT_ID = re.compile(r"[A-Z0-9_-]+")
@@ -70,13 +72,45 @@ def _frames(exception: dict) -> list[str]:
     return [_frame(f) for f in own[:TOP_FRAMES]]
 
 
-def _data(issue: dict, event: dict) -> str:
+def _first(*values: object) -> str:
+    return str(next(filter(None, values), ""))
+
+
+def _logged(event: dict) -> object:
+    """The message of an event logged without an exception."""
+    entries = [e for e in event.get("entries") or () if e.get("type") == "message"]
+    return _part(entries[0] if entries else {}, "data").get("formatted")
+
+
+def _error(issue: dict, event: dict) -> tuple[str, str]:
+    """The error's type and message; a logged error has only a message,
+    which Sentry also keeps as the issue title."""
     exception, metadata = _exception(event), _part(issue, "metadata")
+    return (_first(exception.get("type"), metadata.get("type")),
+            _first(exception.get("value"), metadata.get("value"), _logged(event),
+                   metadata.get("title"), issue.get("title")))
+
+
+def title(issue: dict, event: dict, short: str) -> str:
+    """`<type>: <message> (<short id>)` on one line. GitHub turns no mention in
+    a title into a notification or a `#123` into a cross-reference, and no
+    pipeline parser reads titles; `@` is broken anyway, as titles are quoted
+    into bodies and prompts."""
+    text = " ".join(": ".join(filter(None, _error(issue, event))).split())
+    text = "".join(c for c in text if c.isprintable()).replace("@", "@\u200b")
+    if len(text) > MAX_TITLE:
+        text = text[:MAX_TITLE - 1].rstrip() + "\u2026"
+    return f"{text or 'Sentry error'} ({short})"
+
+
+def _data(issue: dict, event: dict) -> str:
+    exception = _exception(event)
+    kind, message = _error(issue, event)
     fields = (
-        ("type", exception.get("type") or metadata.get("type"), 200),
+        ("type", kind, 200),
         ("first release", _part(issue, "firstRelease").get("version"), 200),
         ("culprit", issue.get("culprit"), 200),
-        ("message", exception.get("value") or metadata.get("value"), 1500),
+        ("message", message, 1500),
     )
     lines = [f"{name}: {_clip(value, size)}" for name, value, size in fields if value]
     return "\n".join(lines + _frames(exception))
@@ -97,6 +131,20 @@ def quoted(issue: dict, event: dict) -> str:
     return f"{HEADING}\n\n{_block(_data(issue, event))}"
 
 
-def issue_body(org: str, issue_id: str, issue: dict, event: dict) -> str:
-    return (f"Filed from Sentry.\n\n{facts(issue)}\n\n{quoted(issue, event)}"
-            f"\n\n{marker(org, issue_id)}\n")
+def _grouped(group: list[dict]) -> str:
+    """The same-cause issues the intake grouped under this one."""
+    if not group:
+        return ""
+    lines = [f"- {short_name(i, str(i.get('id')))}: {_permalink(i) or 'no permalink'}"
+             f" ({int(i.get('count') or 0)} events)" for i in group]
+    return "Same cause, grouped by the intake:\n\n" + "\n".join(lines) + "\n\n"
+
+
+def issue_body(org: str, issue_id: str, issue: dict, event: dict, reason: str = "",
+               group: list[dict] = ()) -> str:
+    """`reason` is the session's, which read the untrusted data: it is quoted
+    like that data."""
+    reason = _clip(reason, 1000).strip()
+    diagnosis = f"{DIAGNOSIS}\n\n{_block(reason)}\n\n" if reason else ""
+    return (f"Filed from Sentry.\n\n{facts(issue)}\n\n{_grouped(list(group))}"
+            f"{quoted(issue, event)}\n\n{diagnosis}{marker(org, issue_id)}\n")
