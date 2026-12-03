@@ -32,6 +32,7 @@ class Pending:
     # What the GitHub step did; "" until it is done, and always for `ignore`.
     outcome: Literal["", "filed", "already filed", "duplicate"] = ""
     closed: bool = False        # the issue already filed was closed
+    archiving: bool = False     # an archive was sent
     done: list[str] = field(default_factory=list)
 
 

@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from dispatcher.sentry_client import SentryError
-from dispatcher.sentry_store import Record, Store
+from dispatcher.sentry_store import Pending, Record, Store
 from tests.test_sentry_intake_run_acceptance import (
     BACK, FRONT, ORG, REPO, Client, World, bug_all, ignore_all)
 
@@ -126,3 +126,17 @@ def test_a_failed_sentry_project_stops_the_pending_writes_of_its_project(tmp_pat
     assert world.sentry.written == written and world.github.created == created
     assert list(Store(str(world.state)).pending(ORG, FRONT)) == ["4501"]
     assert BACK in world.report("pe")
+
+
+def test_an_issue_pending_for_an_unmapped_project_is_not_judged_daily(tmp_path):
+    # Its attempt belongs to a Sentry project no longer mapped: no run resumes
+    # it, and a new verdict could only be thrown away.
+    world = World(tmp_path)
+    world.sentry.add("4501")
+    world.sentry.add("4502")
+    store = Store(str(world.state))
+    store.save(ORG, "4501", Record(pending=Pending(
+        attempt="a1b2c3d4e5f6", project="pe-gone", repo=REPO, short="X-1",
+        verdict="ignore", reason="r", escalating=False)))
+    world.run()
+    assert world.sessions[0].ids == ["4502"]

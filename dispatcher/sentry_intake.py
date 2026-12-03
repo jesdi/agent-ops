@@ -310,14 +310,15 @@ def _judge(intake: _Intake, reader, org: str, slug: str,
 def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:
     """The most frequent eligible issues, up to CAP. The others stay
     unresolved, so a later run lists them again."""
-    # Pending: its attempt is finished first, so a new verdict can't post twice.
-    unfinished = set(intake.store.pending(org, slug))
     ready = {}
     for issue in reader.list_issues(org, slug):
         issue_id = str(issue["id"])
-        if (issue_id.isdigit()   # an id names a record file
-                and issue_id not in unfinished
-                and sentry_apply.eligible(issue, slug, intake.store.record(org, issue_id))):
+        if not issue_id.isdigit():   # an id names a record file
+            continue
+        record = intake.store.record(org, issue_id)
+        # Pending, for any Sentry project: its attempt is finished first, so a
+        # new verdict can't post twice.
+        if not record.pending and sentry_apply.eligible(issue, slug, record):
             ready[issue_id] = int(issue.get("count") or 0)
     return sorted(ready, key=ready.get, reverse=True)[:CAP]
 

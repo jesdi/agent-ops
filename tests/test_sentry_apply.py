@@ -96,6 +96,26 @@ def test_a_record_from_before_the_inbox_was_dropped_is_finished(world, tmp_path)
     assert record.pending is None and record.filed == 700
 
 
+def test_a_legacy_duplicate_with_its_comment_done_is_recorded(world, tmp_path):
+    # Written before `Record.duplicate`: only the pending attempt names #640.
+    world.github.existing(640)
+    issues = tmp_path / "state" / "sentry" / "issues"
+    issues.mkdir(parents=True)
+    (issues / f"{ORG}-4501.json").write_text(json.dumps({
+        "filed": None, "filed_repo": "", "pending": {
+            "attempt": "a1b2c3d4e5f6", "project": "pe-frontend", "repo": REPO,
+            "short": "PE-FRONTEND-3A", "verdict": "duplicate", "reason": "same",
+            "entered": [None, None], "escalating": False, "duplicate_of": 640,
+            "outcome": "duplicate", "done": ["comment"]}}))
+
+    assert world.resume().pending == []
+    assert world.store().record(ORG, "4501").duplicate == url(640)
+    # Not judged again: the next verdict for it writes nothing.
+    before = world.writes()
+    world.apply(verdict("duplicate", duplicate_of=640))
+    assert world.writes() == before
+
+
 def test_an_unsafe_short_id_is_replaced_by_the_numeric_id():
     assert sentry_text.short_name({"shortId": "Base: x"}, "4501") == "4501"
 
@@ -284,6 +304,19 @@ def test_resume_does_not_undo_an_escalation_after_a_landed_write(world):
     # Judged again, as a new attempt.
     assert world.apply(verdict("ignore")).counts["ignore"] == 1
     assert world.sentry.issues["4501"]["substatus"] == "archived_until_escalating"
+
+
+def test_resume_does_not_archive_a_second_escalation_of_an_escalating_issue(world):
+    # Judged while escalating; its archive lands, then it escalates again.
+    world.sentry.escalate("4501")
+    restore = fail_next_read_after(world, "archive")
+    assert world.apply(verdict("ignore")).pending
+    restore()
+    world.sentry.escalate("4501")
+
+    assert world.resume().skipped
+    assert world.sentry.count("archive") == 1
+    assert world.store().record(ORG, "4501").pending is None
 
 
 @pytest.mark.parametrize("stopped_at", ["add_note", "archive"])

@@ -156,8 +156,11 @@ class _Job:
         self.store.save(self.run.org, self.issue_id, self.record)
 
     def close(self) -> None:
-        """End the attempt, if there is one; `filed` and `duplicate` stay."""
+        """End the attempt, if there is one; `filed` and `duplicate` stay.
+        A comment the attempt posted is recorded in the same save."""
         if self.record.pending:
+            if self.pending.outcome == "duplicate":
+                self.record.duplicate = self.link
             self.record.pending = None
             self.save()
 
@@ -182,8 +185,10 @@ def _escalating(issue: dict) -> bool:
 
 
 def _came_back(pending: Pending, issue: dict) -> bool:
-    """It escalated since it was judged."""
-    return _escalating(issue) and not pending.escalating
+    """It escalated since it was judged. Once an archive was sent, escalating
+    means it came back, even if it already escalated when judged: nothing
+    else tells a second escalation from the first."""
+    return _escalating(issue) and (pending.archiving or not pending.escalating)
 
 
 def _is_archived(issue: dict) -> bool:
@@ -322,7 +327,6 @@ def _comment(job: _Job) -> None:
     assert pending.duplicate_of is not None   # _check_target
     if _commented_on_target(job, pending.duplicate_of):
         pending.outcome = "duplicate"
-        job.record.duplicate = job.link
     else:
         pending.verdict, pending.downgraded = "bug", True
 
@@ -353,6 +357,8 @@ def _note(job: _Job) -> None:
 def _archive(job: _Job) -> None:
     if _is_archived(_read_current(job)):
         return
+    job.pending.archiving = True
+    job.save()
     job.sentry.archive(job.run.org, job.issue_id)
     if not _is_archived(job.read()):
         raise Unconfirmed("not archived until escalating")
