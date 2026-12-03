@@ -2,12 +2,11 @@
 import json
 import subprocess
 from dataclasses import replace
-from datetime import timedelta
 
 import pytest
 
 from dispatcher import github, sentry_apply, sentry_client, sentry_text
-from test_sentry_apply_acceptance import (NOW, ORG, REPO, Crash, World, client,
+from test_sentry_apply_acceptance import (ORG, REPO, Crash, World, client,
                                           fake_sentry_server, marker, sentry_issue,
                                           url, verdict)
 
@@ -75,10 +74,46 @@ def test_resume_reports_an_issue_it_cannot_read(world):
     assert world.resume().pending == ["PE-FRONTEND-3A: 401"]
 
 
-def test_a_finished_issue_leaves_the_backlog(world):
-    world.store().add_backlog(ORG, "pe-frontend", "4501", NOW - timedelta(days=1))
-    world.apply(verdict("bug"))
-    assert world.store().backlog_added(ORG, "4501") is None
+def test_a_record_from_before_the_inbox_was_dropped_is_finished(world, tmp_path):
+    # Written when a bug's steps ended with "review" and a verdict kept the
+    # issue's inbox entry; a backlog file of that time is left unread.
+    world.github.existing(700, labels=("bug", "sentry-source"), body=marker())
+    state = tmp_path / "state" / "sentry"
+    (state / "issues").mkdir(parents=True)
+    (state / "backlog.json").write_text(json.dumps(
+        {f"{ORG}/4501": {"slug": "pe-frontend", "inbox_added": "2026-11-20T04:00:00+00:00"}}))
+    (state / "issues" / f"{ORG}-4501.json").write_text(json.dumps({
+        "filed": 700, "filed_repo": REPO, "pending": {
+            "attempt": "a1b2c3d4e5f6", "project": "pe-frontend", "repo": REPO,
+            "short": "PE-FRONTEND-3A", "verdict": "bug", "reason": "real",
+            "entered": ["2026-11-20T04:00:00Z", 0], "escalating": False,
+            "outcome": "filed", "done": ["file"]}}))
+
+    report = world.resume()
+    assert not report.pending and report.lines == [f"PE-FRONTEND-3A: filed {url(700)}"]
+    assert [entry[0] for entry in world.sentry.log] == ["add_note"]
+    record = world.store().record(ORG, "4501")
+    assert record.pending is None and record.filed == 700
+
+
+def test_a_legacy_duplicate_with_its_comment_done_is_recorded(world, tmp_path):
+    # Written before `Record.duplicate`: only the pending attempt names #640.
+    world.github.existing(640)
+    issues = tmp_path / "state" / "sentry" / "issues"
+    issues.mkdir(parents=True)
+    (issues / f"{ORG}-4501.json").write_text(json.dumps({
+        "filed": None, "filed_repo": "", "pending": {
+            "attempt": "a1b2c3d4e5f6", "project": "pe-frontend", "repo": REPO,
+            "short": "PE-FRONTEND-3A", "verdict": "duplicate", "reason": "same",
+            "entered": [None, None], "escalating": False, "duplicate_of": 640,
+            "outcome": "duplicate", "done": ["comment"]}}))
+
+    assert world.resume().pending == []
+    assert world.store().record(ORG, "4501").duplicate == url(640)
+    # Not judged again: the next verdict for it writes nothing.
+    before = world.writes()
+    world.apply(verdict("duplicate", duplicate_of=640))
+    assert world.writes() == before
 
 
 def test_an_unsafe_short_id_is_replaced_by_the_numeric_id():
@@ -254,87 +289,34 @@ def fail_next_read_after(world, op):
     return lambda: setattr(world.sentry, op, write)
 
 
-@pytest.mark.parametrize("kind, op", [("ignore", "archive"), ("bug", "mark_reviewed")])
-def test_resume_does_not_undo_an_escalation_after_a_landed_write(world, kind, op):
-    restore = fail_next_read_after(world, op)
-    assert world.apply(verdict(kind)).pending
+def test_resume_does_not_undo_an_escalation_after_a_landed_write(world):
+    restore = fail_next_read_after(world, "archive")
+    assert world.apply(verdict("ignore")).pending
     restore()
     world.sentry.escalate("4501")
-    filed = world.store().record(ORG, "4501").filed
 
     report = world.resume()
-    assert report.skipped and not report.pending
-    assert world.sentry.count(op) == 1
+    assert report.skipped and not report.pending and not report.lines
+    assert world.sentry.count("archive") == 1
     assert world.sentry.issues["4501"]["status"] == "unresolved"
-    assert world.sentry.issues["4501"]["inbox"]
     record = world.store().record(ORG, "4501")
-    assert record.pending is None and record.filed == filed
-    assert bool(filed) is (kind == "bug") is bool(report.lines)
+    assert record.pending is None and record.filed is None
     # Judged again, as a new attempt.
     assert world.apply(verdict("ignore")).counts["ignore"] == 1
     assert world.sentry.issues["4501"]["substatus"] == "archived_until_escalating"
 
 
-def test_an_issue_that_came_back_keeps_its_backlog_entry(world):
-    # Sentry clears for_review after about 7 days, so only the backlog keeps
-    # an escalated issue that aged out of the inbox in line to be judged again.
-    added = NOW - timedelta(days=1)
-    world.store().add_backlog(ORG, "pe-frontend", "4501", added)
+def test_resume_does_not_archive_a_second_escalation_of_an_escalating_issue(world):
+    # Judged while escalating; its archive lands, then it escalates again.
+    world.sentry.escalate("4501")
     restore = fail_next_read_after(world, "archive")
     assert world.apply(verdict("ignore")).pending
     restore()
     world.sentry.escalate("4501")
 
     assert world.resume().skipped
-    assert world.store().record(ORG, "4501").pending is None
-    assert world.store().backlog_added(ORG, "4501") == added
-
-
-def test_an_issue_that_came_back_is_put_back_in_the_backlog(world):
-    # The next run's selection saw it archived and dropped its entry; it
-    # escalated before recovery found its attempt.
-    restore = fail_next_read_after(world, "archive")
-    assert world.apply(verdict("ignore")).pending
-    restore()
-    world.store().drop_backlog(ORG, "4501")
-    world.sentry.issues["4501"].update(
-        status="unresolved", substatus="escalating",
-        inbox={"reason": 3, "date_added": "2026-11-29T04:00:00Z"})
-
-    assert world.resume().skipped
-    assert world.store().record(ORG, "4501").pending is None
-    assert world.store().backlog_added(ORG, "4501") == NOW - timedelta(days=1)
-
-
-def test_an_issue_that_came_back_and_aged_out_stays_eligible(world):
-    # Its entry was dropped and its inbox entry expired before recovery found
-    # it escalating: it must not look as if it entered review today.
-    restore = fail_next_read_after(world, "archive")
-    assert world.apply(verdict("ignore")).pending
-    restore()
-    world.store().drop_backlog(ORG, "4501")
-    world.sentry.issues["4501"].update(status="unresolved", substatus="escalating", inbox=None)
-
-    assert world.resume().skipped
-    issue = world.sentry.issues["4501"]
-    added = world.store().backlog_added(ORG, "4501")
-    assert sentry_apply.eligible(issue, "pe-frontend", added, NOW)
-    assert sentry_apply.eligible(issue, "pe-frontend", added, NOW + timedelta(days=1))
-
-
-def test_a_second_escalation_is_told_from_the_first_by_its_inbox_date(world):
-    def escalate(date):
-        world.sentry.issues["4501"].update(
-            status="unresolved", substatus="escalating",
-            inbox={"reason": 3, "date_added": date})
-
-    escalate("2026-11-29T04:00:00Z")
-    restore = fail_next_read_after(world, "archive")
-    assert world.apply(verdict("ignore")).pending
-    restore()
-    escalate("2026-11-30T04:00:00Z")
-    assert world.resume().skipped
     assert world.sentry.count("archive") == 1
+    assert world.store().record(ORG, "4501").pending is None
 
 
 @pytest.mark.parametrize("stopped_at", ["add_note", "archive"])
@@ -342,7 +324,7 @@ def test_resume_leaves_an_issue_a_person_resolved(world, stopped_at):
     world.sentry.noop.add(stopped_at)
     assert world.apply(verdict("ignore")).pending
     world.sentry.noop.clear()
-    world.sentry.issues["4501"].update(status="resolved", inbox=None)
+    world.sentry.issues["4501"].update(status="resolved")
     before = world.writes()
 
     report = world.resume()
@@ -404,14 +386,13 @@ def remap(world):
     return touched
 
 
-def test_an_issue_filed_before_a_remap_is_linked_where_it_was_filed(world):
+def test_an_issue_filed_before_a_remap_is_not_judged_again(world):
     world.apply(verdict("bug"))
     world.sentry.escalate("4501")
     touched = remap(world)
 
     report = world.apply(verdict("bug"))
-    assert report.lines == [f"PE-FRONTEND-3A: already filed as {url(700)}"]
-    assert url(700) in world.sentry.texts["4501"][-1]
+    assert report.skipped == ["PE-FRONTEND-3A: no longer eligible"]
     assert touched == []
     record = world.store().record(ORG, "4501")
     assert (record.filed_repo, record.filed) == (REPO, 700)
@@ -462,16 +443,16 @@ def test_an_issue_moved_during_the_github_step_gets_no_sentry_write(world, kind,
 
 
 def test_a_crash_while_closing_does_not_post_twice(world):
-    # Aged out of the inbox, so only its backlog entry keeps it eligible.
-    world.sentry.issues["4501"]["inbox"] = None
-    world.store().add_backlog(ORG, "pe-frontend", "4501", NOW - timedelta(days=8))
     world.github.existing(640)
     store = world.store()
+    save = store.save
 
-    def crash(*args):
-        raise Crash()
+    def crash(org, issue_id, record):
+        if record.pending is None:      # the attempt's end
+            raise Crash()
+        save(org, issue_id, record)
 
-    store.drop_backlog = crash
+    store.save = crash
     with pytest.raises(Crash):
         sentry_apply.apply(world.run(), world.file(verdict("duplicate", duplicate_of=640)),
                            world.sentry, world.github, store)
@@ -479,8 +460,8 @@ def test_a_crash_while_closing_does_not_post_twice(world):
     world.apply(verdict("duplicate", duplicate_of=640))
     assert world.github.count("comment") == 1
     assert len(world.sentry.texts["4501"]) == 1
-    assert world.store().backlog_added(ORG, "4501") is None
-    assert world.store().record(ORG, "4501").pending is None
+    record = world.store().record(ORG, "4501")
+    assert record.pending is None and record.duplicate == url(640)
 
 
 def test_repo_issue_reads_one_issue_and_knows_a_missing_one(monkeypatch):
@@ -515,17 +496,3 @@ def test_repo_issue_raises_a_network_error_that_names_404(monkeypatch):
     monkeypatch.setattr(github, "_run", fake_run)
     with pytest.raises(subprocess.CalledProcessError):
         github.GitHubClient().repo_issue("o/r", 404)
-
-
-def test_ending_an_attempt_keeps_another_projects_backlog_entry(world):
-    world.sentry.noop.add("add_note")
-    assert world.apply(verdict("bug")).pending
-    world.sentry.noop.clear()
-    # It moved to another mapped project, whose selection saved it.
-    world.sentry.issues["4501"]["project"] = {"slug": "pe-backend"}
-    added = NOW - timedelta(days=2)
-    world.store().add_backlog(ORG, "pe-backend", "4501", added)
-
-    assert world.resume().skipped
-    assert world.store().record(ORG, "4501").pending is None
-    assert world.store().backlog(ORG, "pe-backend") == {"4501": added}

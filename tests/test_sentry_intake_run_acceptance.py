@@ -20,7 +20,9 @@ Interface this locks:
 - The run directory, mounted at /intake: the session finds `prompt.md` and
   `issues.json` (`{"issues": [{"id": ...}, ...]}`) there, and writes
   `verdicts.json` (the format `sentry_apply` reads).
-- A Sentry issue's `inbox.date_added` is when it entered review.
+- A listed issue is a candidate unless a completed verdict tracks it on
+  GitHub (`sentry_store.Record`'s `filed` or `duplicate`): Sentry has no For
+  Review inbox any more.
 - The report gives each verdict count next to its verdict name.
 """
 import contextlib
@@ -39,7 +41,7 @@ import pytest
 from dispatcher import host_auth, state
 from dispatcher.config import parse_config
 from dispatcher.sentry_client import SentryError
-from dispatcher.sentry_store import Store
+from dispatcher.sentry_store import Record, Store
 from telegram.templates import render
 from tests.test_host_installation_tokens_acceptance import FakeApp
 
@@ -83,7 +85,6 @@ class FakeSentry:
             "permalink": f"https://{org}.sentry.io/issues/{issue_id}/",
             "count": str(count), "userCount": 1, "status": "unresolved",
             "substatus": "new", "project": {"slug": slug}, "org": org,
-            "inbox": {"reason": 0, "date_added": iso(NOW - timedelta(days=1))},
             "firstRelease": {"version": "sha-0fd0461e"},
             "metadata": {"type": "TypeError", "value": f"MESSAGE-{issue_id}"},
             **over}
@@ -114,7 +115,7 @@ class Client:
         # Least frequent first: the choice of the top 20 is not the server's.
         return sorted((copy.deepcopy(i) for i in self.server.issues.values()
                        if i["org"] == org and i["project"]["slug"] == project
-                       and i["status"] == "unresolved" and i["inbox"]),
+                       and i["status"] == "unresolved"),
                       key=lambda i: int(i["count"]))
 
     def issue(self, org, issue_id):
@@ -138,14 +139,10 @@ class Client:
         self._write("add_note", org, issue_id)
         self.server.notes_by_id[issue_id].append(text)
 
-    def mark_reviewed(self, org, issue_id):
-        self._write("mark_reviewed", org, issue_id)
-        self.server.issues[issue_id]["inbox"] = None
-
     def archive(self, org, issue_id):
         self._write("archive", org, issue_id)
         self.server.issues[issue_id].update(
-            status="ignored", substatus="archived_until_escalating", inbox=None)
+            status="ignored", substatus="archived_until_escalating")
 
 
 class FakeGitHub:
@@ -367,66 +364,63 @@ def test_only_the_20_most_frequent_issues_reach_the_session(tmp_path):
     for n, issue_id in enumerate(ids, 1):
         world.sentry.add(issue_id, count=n)      # counts "1".."35", as strings
     left, chosen = ids[:15], ids[15:]
-    saved = []
-    world.during = lambda s: saved.extend(
-        i for i in left if Store(str(world.state)).backlog_added(ORG, i))
     world.run()
 
     (session,) = world.sessions
     assert sorted(session.ids) == chosen
-    assert saved == left
     for issue_id in left:
         assert world.sentry.touched(issue_id) == []
-        assert world.sentry.issues[issue_id]["inbox"]
-        assert Store(str(world.state)).backlog_added(ORG, issue_id)
     for issue_id in chosen:
         assert world.sentry.issues[issue_id]["status"] == "ignored"
-        assert Store(str(world.state)).backlog_added(ORG, issue_id) is None
+    # The rest stay unresolved, so the next run lists them.
+    world.clock += timedelta(days=1)
+    world.run()
+    assert sorted(world.sessions[1].ids) == left
 
 
-def test_the_backlog_keeps_only_issues_that_aged_out_of_the_inbox(tmp_path):
+def test_a_listed_issue_is_a_candidate_unless_a_completed_verdict_tracks_it(tmp_path):
     world = World(tmp_path)
-    listed = [str(5000 + n) for n in range(20)]
-    for n, issue_id in enumerate(listed):
-        world.sentry.add(issue_id, count=100 + n)
-    world.sentry.add("6001", count=1000, inbox=None)                     # aged out
-    world.sentry.add("6002", count=2000, inbox=None)                     # reviewed
-    world.sentry.add("6003", count=3000, inbox=None, status="resolved")
+    for issue_id in ("4501", "4502", "4503", "4504"):
+        world.sentry.add(issue_id)
     store = Store(str(world.state))
-    store.add_backlog(ORG, FRONT, "6001", NOW - timedelta(days=8))
-    store.add_backlog(ORG, FRONT, "6002", NOW - timedelta(days=1))
-    store.add_backlog(ORG, FRONT, "6003", NOW - timedelta(days=8))
+    store.save(ORG, "4502", Record(filed=655, filed_repo=REPO))
+    store.save(ORG, "4503", Record(duplicate=f"https://github.com/{REPO}/issues/640"))
+    store.save(ORG, "4504", Record())       # an ignore whose archive escalated
+    # A backlog from the time of Sentry's inbox is not read.
+    (world.state / "sentry" / "backlog.json").write_text(json.dumps(
+        {f"{ORG}/6001": {"slug": FRONT, "inbox_added": iso(NOW - timedelta(days=8))}}))
     world.run()
 
     (session,) = world.sessions
-    assert sorted(session.ids) == sorted(["6001", *listed[1:]])
-    store = Store(str(world.state))
-    for gone in ("6001", "6002", "6003"):
-        assert store.backlog_added(ORG, gone) is None, gone
-    assert store.backlog_added(ORG, listed[0])
-    assert world.sentry.touched("6002") == world.sentry.touched("6003") == []
+    assert sorted(session.ids) == ["4501", "4504"]
+    assert not any("inbox" in issue for issue in world.sentry.issues.values())
+    assert ("issue", ORG, "6001", READ) not in world.sentry.calls
 
 
-def test_a_reviewed_issue_is_not_sent_again_until_it_escalates(tmp_path):
+def test_an_issue_tracked_on_github_is_not_sent_again_an_archived_one_is_on_escalation(
+        tmp_path):
     world = World(tmp_path)
-    world.sentry.add("4501")                # will be ignored, then escalates
-    world.sentry.add("4502")                # filed, and so marked reviewed
+    world.github.existing(REPO, 640, "OPEN-ISSUE-640")
+    world.sentry.add("4501")                # ignored, then escalates
+    world.sentry.add("4502")                # filed, and still unresolved
+    world.sentry.add("4503")                # a duplicate of #640, still unresolved
     world.verdicts = lambda s: [
-        {"id": i, "verdict": "bug" if i == "4502" else "ignore", "reason": "r"}
-        for i in s.ids]
+        {"id": "4501", "verdict": "ignore", "reason": "r"},
+        {"id": "4502", "verdict": "bug", "reason": "r"},
+        {"id": "4503", "verdict": "duplicate", "duplicate_of": 640, "reason": "r"}]
     world.run()
-    assert sorted(world.sessions[0].ids) == ["4501", "4502"]
-    assert world.sentry.issues["4502"]["inbox"] is None
+    assert sorted(world.sessions[0].ids) == ["4501", "4502", "4503"]
+    assert "pending" not in world.report("pe")
+    for issue_id in ("4502", "4503"):
+        assert world.sentry.issues[issue_id]["status"] == "unresolved"
 
-    world.sentry.add("4503")
+    world.sentry.add("4504")
     world.clock += timedelta(days=1)
     world.verdicts = ignore_all
     world.run()
-    assert world.sessions[1].ids == ["4503"]
+    assert world.sessions[1].ids == ["4504"]
 
-    world.sentry.issues["4501"].update(
-        status="unresolved", substatus="escalating",
-        inbox={"reason": 3, "date_added": iso(world.clock)})
+    world.sentry.issues["4501"].update(status="unresolved", substatus="escalating")
     world.clock += timedelta(days=1)
     world.run()
     assert world.sessions[2].ids == ["4501"]
@@ -519,7 +513,7 @@ def test_the_write_token_is_not_read_when_nothing_is_written(tmp_path):
 def test_the_prompt_and_data_are_files_and_apply_ignores_later_changes(tmp_path):
     world = World(tmp_path)
     world.sentry.add("4501")
-    world.sentry.add("9999", inbox=None)    # exists in Sentry, not prefetched
+    world.sentry.add("9999", status="resolved")    # exists in Sentry, not listed
     world.github.existing(REPO, 640, "OPEN-ISSUE-TITLE-640")
     world.github.existing(REPO, 512, "CLOSED-ISSUE-TITLE-512", state="CLOSED")
 

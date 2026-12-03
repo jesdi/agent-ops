@@ -119,12 +119,13 @@ class SentryClient:
         return self._send(method, url, body)[0]
 
     def list_issues(self, org: str, project: str) -> list[dict]:
+        # Sentry dropped its For Review inbox and answers 400 to `is:for_review`.
         return self._pages(org, "issues/", {
-            "project": project, "query": "is:unresolved is:for_review",
-            "sort": "freq", "statsPeriod": "14d", "expand": "inbox"})
+            "project": project, "query": "is:unresolved",
+            "sort": "freq", "statsPeriod": "14d"})
 
     def issue(self, org: str, issue_id: str) -> dict:
-        return self._issue(org, issue_id, params={"expand": "inbox"})
+        return self._issue(org, issue_id)
 
     def latest_event(self, org: str, issue_id: str) -> dict:
         return self._issue(org, issue_id, path="events/latest/")
@@ -134,9 +135,6 @@ class SentryClient:
 
     def add_note(self, org: str, issue_id: str, text: str) -> None:
         self._issue(org, issue_id, "POST", "comments/", {"text": text})
-
-    def mark_reviewed(self, org: str, issue_id: str) -> None:
-        self._issue(org, issue_id, "PUT", body={"inbox": False})
 
     def archive(self, org: str, issue_id: str) -> None:
         # Without the substatus the issue would be archived forever.

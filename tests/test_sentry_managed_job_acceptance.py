@@ -225,7 +225,7 @@ class Runner:
 
         monkeypatch.setattr(sentry_client.SentryClient, "__init__", init)
         for name in ("list_issues", "issue", "latest_event", "notes", "add_note",
-                     "mark_reviewed", "archive"):
+                     "archive"):
             monkeypatch.setattr(sentry_client.SentryClient, name,
                                 lambda client, *a, _n=name: getattr(client.fake, _n)(*a))
         for name in ("repo_issues", "create_issue", "comments", "comment"):
@@ -679,6 +679,6 @@ def test_the_readme_tells_agent_ops_infra_what_to_change_and_what_to_check():
             r"(either|neither)[^.]*(alone|order|side)", r"\b(5|five)[- ]min",
             r"heartbeat|_pass_schedule", r"sync-services\.sh",
             # the design's live checks, before unpausing
-            r"throwaway Sentry issue", r"mark(ed)? reviewed", r"archive", r"dontAsk",
+            r"throwaway Sentry issue", r"add a note", r"archive", r"dontAsk",
             r"feedback tool", r"non-US", r"unpaus"):
         assert re.search(needed, readme, re.I), f"the README says nothing matching {needed!r}"
