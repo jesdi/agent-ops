@@ -26,9 +26,11 @@
      already does.
 4. **`bug` verdict.** A new issue is filed in the mapped repository.
    - Labels: `bug` and `sentry-source`.
+   - The title names the error type, its message cut to one line, and the short id.
    - The body contains the Sentry permalink, the error type and message, the top in-app stack
-     frames, the event count, the user count, the first-seen release and a marker carrying
-     the Sentry issue id.
+     frames, the event count, the user count, the first-seen release, the session's reason
+     quoted as an unverified diagnosis, and a marker carrying the Sentry issue id
+     (amended 2026-12-03).
    - The GitHub issue URL is posted back on the Sentry issue as a note.
 5. **`ignore` verdict.** The Sentry issue is archived until it escalates, and a note on it
    gives the reason. Nothing is filed on GitHub.
@@ -37,6 +39,10 @@
    - The Sentry issue gets a note with the GitHub URL.
    - No new GitHub issue is filed.
    - A duplicate target that does not exist or is closed downgrades the verdict to `bug`.
+   - Or the session names a `bug` of the same run in `same_as`: that bug files one issue
+     whose body lists every Sentry issue of the group with its permalink and event count,
+     and each grouped Sentry issue gets a note with its URL. A `same_as` that names no `bug`
+     of the same verdict file rejects the file (amended 2026-12-03).
 7. **Idempotence.**
    - A `bug` or `duplicate` issue stays unresolved in Sentry. The intake records its GitHub
      issue, and a later run does not judge it again. An `ignore` issue is archived, so a later

@@ -27,6 +27,10 @@ class Pending:
     reason: str
     escalating: bool            # it was already escalating when judged
     duplicate_of: int | None = None
+    # A duplicate of another issue of its run: the Sentry id whose `bug`
+    # verdict files the GitHub issue, resolved into `duplicate_of` once filed.
+    same_as: str = ""
+    group: list[str] = field(default_factory=list)   # a `bug`'s same-cause issues
     downgraded: bool = False    # `duplicate_of` was no open issue
     created: int | None = None  # a create not confirmed yet
     # What the GitHub step did; "" until it is done, and always for `ignore`.

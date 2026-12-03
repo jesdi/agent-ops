@@ -41,6 +41,10 @@ class Remapped(Exception):
     """The attempt's GitHub write belongs to a repository no longer mapped."""
 
 
+class Waiting(Exception):
+    """Its same-cause issue's GitHub issue is not filed yet."""
+
+
 class Superseded(Exception):
     """The issue changed since its verdict, which no longer applies to it.
     Still unresolved and untracked, it is listed and judged again."""
@@ -78,13 +82,28 @@ def _entries(path: Path) -> list:
     return entries
 
 
+TARGETS = {"duplicate_of": int, "same_as": str}
+
+
 def _check_target(entry: dict) -> None:
-    target = entry.get("duplicate_of")
+    """A duplicate names one target: an issue number of the repository
+    (`duplicate_of`) or another Sentry id of its file (`same_as`)."""
+    named = [key for key in TARGETS if key in entry]
     if entry["verdict"] != "duplicate":
-        if "duplicate_of" in entry:
-            raise VerdictError(f"{entry['id']}: only a duplicate names duplicate_of")
-    elif type(target) is not int:
-        raise VerdictError(f"{entry['id']}: a duplicate needs an issue number")
+        if named:
+            raise VerdictError(f"{entry['id']}: only a duplicate names {named[0]}")
+    elif len(named) != 1 or type(entry[named[0]]) is not TARGETS[named[0]]:
+        raise VerdictError(f"{entry['id']}: a duplicate needs an issue number"
+                           " or the id of a bug of this file")
+
+
+def _check_same_cause(entries: list[dict]) -> None:
+    """A `same_as` names a `bug` of the same file: so never itself, a chain or
+    a cycle."""
+    verdicts = {e["id"]: e["verdict"] for e in entries}
+    for entry in entries:
+        if "same_as" in entry and verdicts.get(entry["same_as"]) != "bug":
+            raise VerdictError(f"{entry['id']}: same_as names no bug of this file")
 
 
 def _check(entry: object, ids: frozenset[str]) -> None:
@@ -108,6 +127,7 @@ def read_verdicts(path: Path, ids: frozenset[str]) -> list[dict]:
         raise VerdictError("an id is repeated")
     if len(entries) != len(ids):
         raise VerdictError(f"{len(ids) - len(entries)} issues have no verdict")
+    _check_same_cause(entries)
     return entries
 
 
@@ -240,10 +260,13 @@ def _by_number(job: _Job) -> dict[int, dict]:
 
 def _create(job: _Job) -> int:
     issue = job.read()
-    body = sentry_text.issue_body(job.run.org, job.issue_id, issue,
-                                  find_event(job.sentry, job.run.org, job.issue_id))
+    event = find_event(job.sentry, job.run.org, job.issue_id)
+    group = [found for member in job.pending.group
+             if (found := find_issue(job.sentry, job.run.org, member))]
+    body = sentry_text.issue_body(job.run.org, job.issue_id, issue, event,
+                                  job.pending.reason, group)
     return job.github.create_issue(
-        job.repo, f"Sentry error {job.pending.short}", body, labels=LABELS)
+        job.repo, sentry_text.title(issue, event, job.pending.short), body, labels=LABELS)
 
 
 def _fetch(job: _Job, issues: dict[int, dict], number: int) -> dict | None:
@@ -323,9 +346,23 @@ def _commented_on_target(job: _Job, number: int) -> bool:
     return True
 
 
+def _same_cause_issue(job: _Job) -> int:
+    """The GitHub issue its same-cause issue's verdict filed."""
+    other = job.store.record(job.run.org, job.pending.same_as)
+    if other.filed and other.filed_repo == job.pending.repo:
+        return other.filed
+    if other.pending:
+        raise Waiting(f"{other.pending.short} is not filed yet")
+    raise Superseded("its same-cause issue was not filed")
+
+
 def _comment(job: _Job) -> None:
-    """Comment on the duplicate target; without one the verdict becomes `bug`."""
+    """Comment on the duplicate target; without one the verdict becomes `bug`.
+    A same-cause issue of the run is listed in its group's issue instead."""
     pending = job.pending
+    if pending.same_as:
+        pending.duplicate_of, pending.outcome = _same_cause_issue(job), "duplicate"
+        return
     assert pending.duplicate_of is not None   # _check_target
     if _commented_on_target(job, pending.duplicate_of):
         pending.outcome = "duplicate"
@@ -432,21 +469,22 @@ def _skip(job: _Job, line: str, report: Report) -> None:
     report.skipped.append(line)
 
 
-def _start(job: _Job, verdict: dict, report: Report) -> None:
+def _start(job: _Job, verdict: dict, group: list[str], report: Report) -> bool:
     """Re-read the issue and, when it is still eligible, save the new attempt."""
     run = job.run
     issue = find_issue(job.sentry, run.org, job.issue_id)
     short = sentry_text.short_name(issue, job.issue_id)
     if not eligible(issue, run.project, job.record):
         _skip(job, f"{short}: no longer eligible", report)
-        return
+        return False
     job.record.pending = Pending(
         attempt=uuid.uuid4().hex[:12], project=run.project, repo=job.repo, short=short,
         verdict=verdict["verdict"], duplicate_of=verdict.get("duplicate_of"),
+        same_as=verdict.get("same_as", ""), group=group,
         reason=" ".join(verdict["reason"].split())[:MAX_REASON],
         escalating=_escalating(issue))
     job.save()
-    _complete(job, report)
+    return True
 
 
 def _resume_one(job: _Job, report: Report) -> None:
@@ -460,32 +498,47 @@ def _resume_one(job: _Job, report: Report) -> None:
         _skip(job, f"{job.pending.short}: no longer eligible", report)
 
 
+def _first_filed(jobs: list) -> list:
+    """Each same-cause issue after the bugs, whose GitHub issue it links."""
+    return sorted(jobs, key=lambda job_and_step: bool(job_and_step[0].pending.same_as))
+
+
+def _finish_all(jobs: list, report: Report) -> None:
+    for job, step in _first_filed(jobs):
+        try:
+            step(job, report)
+        except Exception as e:
+            log.warning("sentry %s/%s left pending", job.run.org, job.issue_id,
+                        exc_info=True)
+            report.pending.append(f"{job.pending.short}: {why(e)}")
+
+
 def apply(run: Run, verdict_file: Path, sentry, github, store) -> Report:
-    report = Report()
-    for verdict in read_verdicts(verdict_file, run.ids):
+    """Every verdict is saved as an attempt before the first write, so a run
+    stopped after filing a group's issue resumes its same-cause issues too."""
+    report, jobs = Report(), []
+    verdicts = read_verdicts(verdict_file, run.ids)
+    for verdict in verdicts:
         issue_id = verdict["id"]
         job = _Job(run, issue_id, sentry, github, store, store.record(run.org, issue_id))
+        group = [v["id"] for v in verdicts if v.get("same_as") == issue_id]
         try:
             # An unfinished attempt is finished first: a new one could post twice.
             if job.record.pending:
-                _resume_one(job, report)
-            else:
-                _start(job, verdict, report)
+                jobs.append((job, _resume_one))
+            elif _start(job, verdict, group, report):
+                jobs.append((job, _complete))
         except Exception as e:
             log.warning("sentry %s/%s not applied", run.org, issue_id, exc_info=True)
             report.pending.append(f"{issue_id}: {why(e)}")
+    _finish_all(jobs, report)
     return report
 
 
 def resume(run: Run, sentry, github, store) -> Report:
     """Finish what earlier runs of this Sentry project left pending."""
     report = Report()
-    for issue_id in store.pending(run.org, run.project):
-        job = _Job(run, issue_id, sentry, github, store, store.record(run.org, issue_id))
-        short = job.pending.short
-        try:
-            _resume_one(job, report)
-        except Exception as e:
-            log.warning("sentry %s/%s not resumed", run.org, issue_id, exc_info=True)
-            report.pending.append(f"{short}: {why(e)}")
+    _finish_all([(_Job(run, issue_id, sentry, github, store,
+                       store.record(run.org, issue_id)), _resume_one)
+                 for issue_id in store.pending(run.org, run.project)], report)
     return report
