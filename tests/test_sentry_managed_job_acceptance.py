@@ -225,7 +225,7 @@ class Runner:
 
         monkeypatch.setattr(sentry_client.SentryClient, "__init__", init)
         for name in ("list_issues", "issue", "latest_event", "notes", "add_note",
-                     "mark_reviewed", "archive"):
+                     "archive"):
             monkeypatch.setattr(sentry_client.SentryClient, name,
                                 lambda client, *a, _n=name: getattr(client.fake, _n)(*a))
         for name in ("repo_issues", "create_issue", "comments", "comment"):

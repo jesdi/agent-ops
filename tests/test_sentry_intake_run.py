@@ -1,23 +1,12 @@
 """Edges of dispatcher.sentry_intake the acceptance tests don't reach."""
 import subprocess
-from datetime import timedelta
 
 import pytest
 
 from dispatcher.sentry_client import SentryError
-from dispatcher.sentry_store import Store
+from dispatcher.sentry_store import Record, Store
 from tests.test_sentry_intake_run_acceptance import (
-    BACK, FRONT, NOW, ORG, Client, World, bug_all, ignore_all)
-
-
-def test_a_deleted_backlog_issue_is_dropped_not_a_failure(tmp_path):
-    world = World(tmp_path)
-    world.sentry.add("4501")
-    world.sentry.fail[("issue", "6001")] = 404
-    Store(str(world.state)).add_backlog(ORG, FRONT, "6001", NOW - timedelta(days=8))
-    world.run()
-    assert world.sessions[0].ids == ["4501"]
-    assert Store(str(world.state)).backlog_added(ORG, "6001") is None
+    BACK, FRONT, ORG, REPO, Client, World, bug_all, ignore_all)
 
 
 def test_an_issue_still_pending_after_resume_is_not_judged_again(tmp_path):
@@ -99,19 +88,6 @@ def redirect(monkeypatch, old, into):
         client, org, into if issue_id == old else issue_id))
 
 
-def test_a_merged_backlog_issue_is_dropped_and_its_survivor_filed_once(
-        tmp_path, monkeypatch):
-    world = World(tmp_path)
-    world.sentry.add("4502")
-    Store(str(world.state)).add_backlog(ORG, FRONT, "4501", NOW - timedelta(days=8))
-    redirect(monkeypatch, "4501", into="4502")
-    world.verdicts = bug_all
-    world.run()
-    assert world.sessions[0].ids == ["4502"]
-    assert len(world.github.created) == 1
-    assert Store(str(world.state)).backlog_added(ORG, "4501") is None
-
-
 def test_an_issue_merged_after_it_was_chosen_is_left_out(tmp_path, monkeypatch):
     world = World(tmp_path)
     world.sentry.add("4501")        # still in the listing
@@ -126,8 +102,8 @@ def test_a_pending_archive_spares_the_issue_its_own_was_merged_into(
         tmp_path, monkeypatch):
     world = World(tmp_path)
     world.leave_pending("4501", ignore_all)
-    world.sentry.add("4502", inbox=None)    # tracked, never judged `ignore`
-    world.sentry.issues["4501"]["inbox"] = None
+    world.sentry.add("4502")                # tracked, never judged `ignore`
+    Store(str(world.state)).save(ORG, "4502", Record(filed=640, filed_repo=REPO))
     redirect(monkeypatch, "4501", into="4502")
     world.run()
     assert world.sentry.written == []

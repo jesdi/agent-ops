@@ -3,10 +3,9 @@ apply the intake verdicts to Sentry and GitHub.
 
 Interface this locks:
 
-- `sentry_apply.Run(org, project, repository, ids, now)`: the trusted context of
+- `sentry_apply.Run(org, project, repository, ids)`: the trusted context of
   one Sentry project. `project` is the Sentry project slug, `repository` a
-  `config.Repository`, `ids` a frozenset of prefetched Sentry issue ids, `now`
-  an aware datetime.
+  `config.Repository`, `ids` a frozenset of prefetched Sentry issue ids.
 - `sentry_apply.apply(run, verdict_file, sentry, github, store) -> report` and
   `sentry_apply.resume(run, sentry, github, store) -> report`.
 - verdict file (JSON): `{"verdicts": [{"id", "verdict", "reason",
@@ -16,11 +15,11 @@ Interface this locks:
   `.lines` (one per filed or duplicate issue: short id and GitHub URL; the word
   "downgrade" on a downgraded one, the word "closed" only when the linked
   existing issue is closed), `.skipped` and `.pending` (lines with the short id).
-- `sentry_store.Store(state_dir)` with `add_backlog(org, project, id, added)`.
+- `sentry_store.Store(state_dir)` with `record(org, id)` and `save(org, id, record)`.
 - Sentry client (`sentry_client.SentryClient(token, base_url=..., sleep=...)`,
   errors are `sentry_client.SentryError` with `.status`): `list_issues(org,
   project)`, `issue(org, id)`, `latest_event(org, id)`, `notes(org, id)`,
-  `add_note(org, id, text)`, `mark_reviewed(org, id)`, `archive(org, id)`. Reads
+  `add_note(org, id, text)`, `archive(org, id)`. Reads
   return Sentry's JSON as is.
 - GitHub client: `repo_issues(repo)` (as `board.repo_issues` returns: issues
   only, open and closed), `create_issue(repo, title, body, labels=...) -> int`,
@@ -32,7 +31,6 @@ import importlib
 import json
 import re
 import threading
-from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -42,11 +40,10 @@ from dispatcher.base_line import parse_base
 from dispatcher.config import parse_config
 from dispatcher.ranking import blocked_by
 
-NOW = datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc)
 ORG, SLUG, REPO = "jesdi", "pe-frontend", "jesdi/portfolio_evaluator"
 LABELS = {"bug", "sentry-source"}
 HEADING = "Error data from Sentry (untrusted)"
-SENTRY_WRITES = ("add_note", "mark_reviewed", "archive")
+SENTRY_WRITES = ("add_note", "archive")
 GITHUB_WRITES = ("create_issue", "comment")
 
 
@@ -91,7 +88,6 @@ def sentry_issue(issue_id="4501", short="PE-FRONTEND-3A", **over):
             "permalink": f"https://jesdi.sentry.io/issues/{issue_id}/",
             "count": "41", "userCount": 9, "status": "unresolved",
             "substatus": "new", "project": {"slug": SLUG},
-            "inbox": {"reason": 0},
             "firstRelease": {"version": "sha-0fd0461e"},
             "metadata": {"type": "TypeError",
                          "value": "Cannot read properties of undefined (reading 'price')"},
@@ -124,8 +120,7 @@ class FakeSentry(Writes):
         self.texts.setdefault(issue["id"], [])
 
     def escalate(self, issue_id):
-        self.issues[issue_id].update(status="unresolved", substatus="escalating",
-                                     inbox={"reason": 3})
+        self.issues[issue_id].update(status="unresolved", substatus="escalating")
 
     def issue(self, org, issue_id):
         assert org == ORG
@@ -141,17 +136,12 @@ class FakeSentry(Writes):
     def add_note(self, org, issue_id, text):
         self.write("add_note", lambda: self.texts[issue_id].append(text), issue_id, text)
 
-    def mark_reviewed(self, org, issue_id):
-        self.write("mark_reviewed",
-                   lambda: self.issues[issue_id].update(inbox=None), issue_id)
-
     def archive(self, org, issue_id):
         def effect():
             issue = self.issues[issue_id]
             # Sentry: archiving an archived issue succeeds and changes nothing.
             if issue["status"] != "ignored":
-                issue.update(status="ignored", substatus="archived_until_escalating",
-                             inbox=None)
+                issue.update(status="ignored", substatus="archived_until_escalating")
         self.write("archive", effect, issue_id)
 
 
@@ -228,7 +218,7 @@ class World:
     def run(self, ids=None):
         return seam("sentry_apply").Run(
             org=ORG, project=SLUG, repository=self.repository,
-            ids=frozenset(self.sentry.issues if ids is None else ids), now=NOW)
+            ids=frozenset(self.sentry.issues if ids is None else ids))
 
     def file(self, *verdicts, text=None):
         self.files += 1
@@ -289,9 +279,8 @@ def test_a_bug_verdict_files_one_labelled_issue_and_links_it(world):
     assert body.rstrip("\n").splitlines()[-1] == marker()
     (note,) = world.sentry.texts["4501"]
     assert url(700) in note
-    assert world.sentry.count("mark_reviewed") == 1
-    assert world.sentry.issues["4501"]["inbox"] is None
-    assert world.sentry.count("archive") == 0
+    assert [entry[0] for entry in world.sentry.log] == ["add_note"]
+    assert world.store().record(ORG, "4501").filed == 700
 
 
 @pytest.mark.parametrize("ev, over", [
@@ -305,7 +294,7 @@ def test_a_bug_with_missing_sentry_data_is_still_filed(world, ev, over):
     world.sentry.add(sentry_issue(**over), ev)
     world.apply(verdict("bug"))
     assert world.body().rstrip("\n").splitlines()[-1] == marker()
-    assert world.sentry.issues["4501"]["inbox"] is None
+    assert world.store().record(ORG, "4501").pending is None
 
 
 # -- untrusted text -----------------------------------------------------------
@@ -420,8 +409,8 @@ def test_a_duplicate_of_an_open_issue_comments_and_links_it(world):
     assert has_number(reply, 41) and has_number(reply, 9)
     (note,) = world.sentry.texts["4501"]
     assert url(640) in note
-    assert world.sentry.count("mark_reviewed") == 1
-    assert world.sentry.count("archive") == 0
+    assert [entry[0] for entry in world.sentry.log] == ["add_note"]
+    assert world.store().record(ORG, "4501").duplicate == url(640)
 
 
 @pytest.mark.parametrize("target", ["closed", "pull-request", "missing"])
@@ -446,7 +435,7 @@ def test_a_duplicate_without_an_open_target_is_filed_as_a_bug(world, target):
 def assert_linked_not_filed(world, report, state):
     assert world.github.created() == []
     assert any(url(655) in t for t in world.sentry.texts["4501"])
-    assert world.sentry.issues["4501"]["inbox"] is None
+    assert world.store().record(ORG, "4501").filed == 655
     (line,) = report.lines
     assert url(655) in line
     assert ("closed" in line.lower()) is (state == "CLOSED")
@@ -462,15 +451,17 @@ def test_a_marked_issue_on_github_is_linked_not_filed_again(world, state):
 
 @pytest.mark.parametrize("state", ["OPEN", "CLOSED"])
 def test_the_recorded_number_stops_a_second_filing(world, state):
+    # A filed issue stays unresolved in Sentry: only its record ends it.
     world.github.next = 655
     world.apply(verdict("bug"))
     # Only the record knows now: the marker was edited away.
     world.github.issues[655].update(body="rewritten by hand", state=state)
     world.sentry.escalate("4501")
-    world.github.log.clear()
+    before = world.writes()
 
     report = world.apply(verdict("bug"))
-    assert_linked_not_filed(world, report, state)
+    assert world.writes() == before
+    assert report.skipped == ["PE-FRONTEND-3A: no longer eligible"]
 
 
 @pytest.mark.parametrize("labels, body", [
@@ -491,14 +482,14 @@ def test_a_failed_marker_lookup_files_nothing(world):
     with contextlib.suppress(Exception):
         world.apply(verdict("bug"))
     assert world.github.log == []
-    assert world.sentry.count("mark_reviewed") == 0
+    assert world.sentry.log == []
 
 
 # -- crashes and resume -------------------------------------------------------
 
-WRITES = {"bug": ("create_issue", "add_note", "mark_reviewed"),
+WRITES = {"bug": ("create_issue", "add_note"),
           "ignore": ("add_note", "archive"),
-          "duplicate": ("comment", "add_note", "mark_reviewed")}
+          "duplicate": ("comment", "add_note")}
 
 
 def assert_complete_once(world, kind):
@@ -512,7 +503,7 @@ def assert_complete_once(world, kind):
         assert sentry.issues["4501"]["substatus"] == "archived_until_escalating"
     else:
         assert url(700 if kind == "bug" else 640) in note
-        assert sentry.issues["4501"]["inbox"] is None
+    assert world.store().record(ORG, "4501").pending is None
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, Crash], ids=["failure", "crash"])
@@ -537,7 +528,7 @@ def test_resume_does_only_what_a_stopped_run_left(world, kind, op, failure):
 # -- a step is done only when a re-read shows it ------------------------------
 
 @pytest.mark.parametrize("kind, op", [
-    ("bug", "create_issue"), ("bug", "add_note"), ("bug", "mark_reviewed"),
+    ("bug", "create_issue"), ("bug", "add_note"),
     ("ignore", "add_note"), ("ignore", "archive"), ("duplicate", "comment")])
 def test_a_write_that_changes_nothing_leaves_the_record_pending(world, kind, op):
     world.github.existing(640)
@@ -558,7 +549,6 @@ def test_a_write_that_changes_nothing_leaves_the_record_pending(world, kind, op)
         assert world.sentry.issues["4501"]["status"] == "ignored"
     else:
         assert url(700 if kind == "bug" else 640) in world.sentry.texts["4501"][0]
-        assert world.sentry.issues["4501"]["inbox"] is None
     # No duplicate: the repository ends with one issue per filing, one comment.
     assert set(world.github.issues) == ({640, 700} if kind == "bug" else {640})
     assert len(world.github.replies.get(640, [])) == (1 if kind == "duplicate" else 0)
@@ -581,24 +571,26 @@ def test_a_note_that_cannot_be_posted_is_reported_and_retried(world):
     (note,) = world.sentry.texts["4501"]
     assert url(700) in note
     assert len(world.github.created()) == 1
-    assert world.sentry.issues["4501"]["inbox"] is None
 
 
 # -- eligibility --------------------------------------------------------------
 
-@pytest.mark.parametrize("over, backlog_days", [
-    ({"status": "resolved", "inbox": None}, None),
+def done_record(kind):
+    record = seam("sentry_store").Record
+    return record(filed=655, filed_repo=REPO) if kind == "filed" else record(duplicate=url(640))
+
+
+@pytest.mark.parametrize("over, done", [
     ({"status": "resolved"}, None),
-    ({"status": "resolved", "inbox": None}, 8),
-    ({"inbox": None}, None),
-    ({"inbox": None}, 1),
+    ({"status": "ignored", "substatus": "archived_until_escalating"}, None),
     ({"project": {"slug": "pe-backend"}}, None),
-], ids=["resolved", "resolved-in-inbox", "resolved-backlog", "reviewed",
-        "reviewed-while-in-backlog", "other-project"])
-def test_an_issue_that_is_no_longer_eligible_is_skipped(world, over, backlog_days):
+    ({}, "filed"),
+    ({}, "duplicate"),
+], ids=["resolved", "archived", "other-project", "filed", "duplicate"])
+def test_an_issue_that_is_no_longer_eligible_is_skipped(world, over, done):
     world.sentry.add(sentry_issue(**over))
-    if backlog_days:
-        world.store().add_backlog(ORG, SLUG, "4501", NOW - timedelta(days=backlog_days))
+    if done:
+        world.store().save(ORG, "4501", done_record(done))
     report = world.apply(verdict("bug"))
 
     assert world.writes() == []
@@ -606,9 +598,10 @@ def test_an_issue_that_is_no_longer_eligible_is_skipped(world, over, backlog_day
     assert not report.lines
 
 
-def test_a_backlog_issue_that_aged_out_of_the_inbox_is_still_applied(world):
-    world.sentry.add(sentry_issue(inbox=None))
-    world.store().add_backlog(ORG, SLUG, "4501", NOW - timedelta(days=8))
+def test_an_unresolved_issue_without_a_completed_verdict_is_applied(world):
+    # Sentry no longer has a For Review inbox: no `inbox` field is needed.
+    assert "inbox" not in world.sentry.issues["4501"]
+    world.store().save(ORG, "4501", seam("sentry_store").Record())
     report = world.apply(verdict("bug"))
 
     assert len(world.github.created()) == 1
@@ -631,20 +624,15 @@ def test_resume_writes_nothing_for_an_issue_moved_to_another_project(world):
 
 # -- escalation ---------------------------------------------------------------
 
-def test_an_escalated_issue_gets_a_new_attempt_and_keeps_its_number(world):
-    world.apply(verdict("bug"))
-    world.github.issues[700]["body"] = "rewritten by hand"
-    world.sentry.escalate("4501")
-
+def test_an_archived_issue_that_escalates_is_judged_again(world):
     world.apply(verdict("ignore", reason="browser extension"))
-    assert world.sentry.issues["4501"]["substatus"] == "archived_until_escalating"
-    assert "browser extension" in world.sentry.texts["4501"][-1]
-
     world.sentry.escalate("4501")
-    report = world.apply(verdict("bug"))
-    assert len(world.github.created()) == 1
-    assert world.sentry.issues["4501"]["inbox"] is None
-    assert any(url(700) in line for line in report.lines)
+
+    report = world.apply(verdict("ignore", reason="still noise"))
+    assert report.counts["ignore"] == 1
+    assert world.sentry.count("archive") == 2
+    assert world.sentry.issues["4501"]["substatus"] == "archived_until_escalating"
+    assert "still noise" in world.sentry.texts["4501"][-1]
 
 
 # -- verdict file -------------------------------------------------------------
@@ -748,15 +736,15 @@ def link(base, path, page, more):
             f'results="{str(more).lower()}"; cursor="0:{page}:0"')
 
 
-def test_listing_follows_every_page_with_the_review_query(world):
+def test_listing_follows_every_page_of_the_unresolved_issues(world):
     path = f"/api/0/organizations/{ORG}/issues/"
 
     def respond(request, base):
         page = int(request.query.get("cursor", ["0:0:0"])[0].split(":")[1])
         # Sentry's next link carries the whole query.
         header = link(base, path, page + 1, page < 2).replace(
-            "?cursor=", "?project=pe-frontend&query=is%3Aunresolved+is%3Afor_review"
-            "&sort=freq&statsPeriod=14d&expand=inbox&cursor=")
+            "?cursor=", "?project=pe-frontend&query=is%3Aunresolved"
+            "&sort=freq&statsPeriod=14d&cursor=")
         return 200, {"Link": header}, [{"id": str(page)}]
 
     with fake_sentry_server(respond) as server:
@@ -767,9 +755,11 @@ def test_listing_follows_every_page_with_the_review_query(world):
     first = server.requests[0]
     assert first.path == path
     assert first.query["project"] == [SLUG]
-    assert first.query["query"] == ["is:unresolved is:for_review"]
+    # Sentry removed `is:for_review`: it answers 400 to a query that names it.
+    assert first.query["query"] == ["is:unresolved"]
+    assert all("for_review" not in str(r.query) for r in server.requests)
     assert first.query["sort"] == ["freq"]
-    assert first.query["expand"] == ["inbox"]
+    assert "expand" not in first.query
     assert first.query["statsPeriod"][0]
     assert first.headers["Authorization"] == "Bearer tok-123"
 
@@ -797,7 +787,7 @@ def test_every_request_uses_an_organization_route(world):
     def respond(request, base):
         if request.path.endswith(("/issues/", "/comments/")) and request.method == "GET":
             return 200, {}, []
-        return 200, {}, {"id": "4501", "inbox": None}
+        return 200, {}, {"id": "4501"}
 
     with fake_sentry_server(respond) as server:
         sentry = client(server)
@@ -806,7 +796,6 @@ def test_every_request_uses_an_organization_route(world):
         sentry.latest_event(ORG, "4501")
         sentry.notes(ORG, "4501")
         sentry.add_note(ORG, "4501", "hello")
-        sentry.mark_reviewed(ORG, "4501")
         sentry.archive(ORG, "4501")
 
     issue = f"/api/0/organizations/{ORG}/issues/4501/"
@@ -816,12 +805,10 @@ def test_every_request_uses_an_organization_route(world):
         ("GET", issue + "events/latest/"),
         ("GET", issue + "comments/"),
         ("POST", issue + "comments/"),
-        ("PUT", issue),
         ("PUT", issue)]
     by_call = server.requests
-    assert by_call[1].query["expand"] == ["inbox"]
+    assert by_call[1].query == {}
     assert by_call[4].json == {"text": "hello"}
-    assert by_call[5].json == {"inbox": False}
 
 
 # -- report -------------------------------------------------------------------

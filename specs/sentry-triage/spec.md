@@ -9,8 +9,10 @@
    - A block that maps to a repository the project does not have is a config error at load
      time, not at run time.
 2. **Daily intake.**
-   - Once a day, a managed job named `sentry` handles the unresolved Sentry issues still marked
-     for review in each mapped Sentry project.
+   - Once a day, a managed job named `sentry` handles the unresolved Sentry issues of each
+     mapped Sentry project that no completed verdict filed or linked on GitHub.
+   - Sentry removed its For Review inbox and answers 400 to `is:for_review`, so the intake's
+     own records, not Sentry, say which issues were handled (amended 2026-12-03).
    - It runs on its own timer and can be paused, resumed and run now from the console's
      Services page, independently of the triage sweep.
    - Each run handles at most 20 issues per Sentry project, the most frequent first. The rest
@@ -36,12 +38,14 @@
    - No new GitHub issue is filed.
    - A duplicate target that does not exist or is closed downgrades the verdict to `bug`.
 7. **Idempotence.**
-   - Every issue that is handled is marked reviewed in Sentry. A later run does not see it again.
+   - A `bug` or `duplicate` issue stays unresolved in Sentry. The intake records its GitHub
+     issue, and a later run does not judge it again. An `ignore` issue is archived, so a later
+     run does not list it.
    - The intake never files a second GitHub issue for a Sentry issue id whose marker already
-     exists on an open or closed issue in the repository. This holds even if marking it
-     reviewed failed.
-8. **Escalation returns.** An archived issue that Sentry escalates comes back as for review
-   and is judged again on the next run.
+     exists on an open or closed issue in the repository. This holds even if its record was
+     lost.
+8. **Escalation returns.** An archived issue that Sentry escalates is unresolved again and is
+   judged again on the next run. A filed or duplicate issue is not, even when it escalates.
 9. **Report.** Each run sends one operator message per project: counts per verdict, and a line
    for each filed or duplicate issue with its GitHub link. A run that cannot reach Sentry
    reports the failure and changes nothing.
@@ -100,33 +104,33 @@
 - **Then** loading fails with an error naming `pe-web` and project `pe`
 
 ### Scenario: real bug is filed
-- **Given** Sentry issue `PE-FRONTEND-3A` is unresolved and for review: `TypeError: Cannot read properties of undefined (reading 'price')` in `HoldingRow.tsx`, 41 events, 9 users, first seen in release `sha-0fd0461e`
+- **Given** Sentry issue `PE-FRONTEND-3A` is unresolved and never judged: `TypeError: Cannot read properties of undefined (reading 'price')` in `HoldingRow.tsx`, 41 events, 9 users, first seen in release `sha-0fd0461e`
 - **When** the intake runs and the session's verdict is `bug`
 - **Then** one issue is opened in `jesdi/portfolio_evaluator` labelled `bug` and `sentry-source`, with the permalink, message, top in-app frames, `41` events, `9` users, release `sha-0fd0461e` and the marker for `PE-FRONTEND-3A`
-- **And** `PE-FRONTEND-3A` gets a note with the new issue URL and is marked reviewed
+- **And** `PE-FRONTEND-3A` gets a note with the new issue URL, and the intake records the new issue for it
 
 ### Scenario: noise is archived
 - **Given** Sentry issue `PE-FRONTEND-3B` is `Error: ResizeObserver loop completed with undelivered notifications` from a `chrome-extension://` frame
 - **When** the session's verdict is `ignore` with reason "browser extension"
-- **Then** `PE-FRONTEND-3B` is archived until escalating with a note "browser extension", is marked reviewed, and no GitHub issue is opened
+- **Then** `PE-FRONTEND-3B` is archived until escalating with a note "browser extension", and no GitHub issue is opened
 
 ### Scenario: duplicate of an open issue
 - **Given** open issue `#640` already describes the `HoldingRow` price crash, and Sentry issue `PE-FRONTEND-3C` is the same error from a later release
 - **When** the session's verdict is `duplicate` of `#640`
-- **Then** `#640` gets one comment with the permalink of `PE-FRONTEND-3C` and its counts, `PE-FRONTEND-3C` gets a note linking `#640` and is marked reviewed, and no issue is opened
+- **Then** `#640` gets one comment with the permalink of `PE-FRONTEND-3C` and its counts, `PE-FRONTEND-3C` gets a note linking `#640`, the intake records `#640` for it, and no issue is opened
 
 ### Scenario: duplicate target is closed
 - **Given** the session names `#512` as the duplicate target and `#512` is closed
 - **When** the verdict is applied
 - **Then** it is applied as `bug`: a new labelled issue is filed, and the report flags the downgrade
 
-### Scenario: rerun after a failed "mark reviewed"
-- **Given** the previous run filed issue `#655` for `PE-FRONTEND-3A`, but marking it reviewed in Sentry failed, so it is still for review
+### Scenario: rerun after a failed note
+- **Given** the previous run filed issue `#655` for `PE-FRONTEND-3A`, but adding its Sentry note failed
 - **When** the next intake runs
-- **Then** no second issue is opened for `PE-FRONTEND-3A`, and it is marked reviewed with a note linking `#655`
+- **Then** no second issue is opened for `PE-FRONTEND-3A`, and it gets the note linking `#655`
 
 ### Scenario: handled issue is not seen again
-- **Given** `PE-FRONTEND-3A` was marked reviewed yesterday and has had no escalation since
+- **Given** the intake filed `#655` for `PE-FRONTEND-3A` yesterday, and it is still unresolved in Sentry
 - **When** today's intake runs
 - **Then** `PE-FRONTEND-3A` is not sent to the session
 
@@ -194,9 +198,9 @@
 - **Then** `#658` gets no label and no comment, and the stage is resumed or parked by the usual loop rules
 
 ### Scenario: intake cap
-- **Given** Sentry project `pe-frontend` has 35 unresolved for-review issues
+- **Given** Sentry project `pe-frontend` has 35 unresolved issues that were never judged
 - **When** the intake runs
-- **Then** the 20 with the most events are judged and the other 15 stay for review for the next run
+- **Then** the 20 with the most events are judged and the other 15 stay unresolved for the next run
 
 ### Scenario: intake session cannot write
 - **Given** the intake session runs with the Sentry MCP

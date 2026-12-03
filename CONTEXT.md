@@ -197,9 +197,10 @@ session picks it for plan, implement and review and writes it in its signal.
 _Avoid_: tier, profile, rule
 
 **Sentry intake**:
-The daily job that judges the unresolved for-review issues of the Sentry
-projects a project's `sentry:` block maps (org, plus Sentry project slug ->
-repository), and files, archives or links each one. It runs `models.triage`.
+The daily job that judges the unresolved Sentry issues no earlier verdict
+filed or linked on GitHub, in the Sentry projects a project's `sentry:` block
+maps (org, plus Sentry project slug -> repository), and files, archives or
+links each one. It runs `models.triage`.
 Its timer only queues `sentry-request.json`; a dispatcher pass launches the
 runner, which holds `sentry/intake.lock` and one capacity unit while it runs.
 A project without the block is never read from Sentry.

@@ -256,7 +256,7 @@ def _writer(intake: _Intake, reader):
 
 def _context(intake: _Intake, org: str, slug: str, repository: Repository,
              ids=()) -> sentry_apply.Run:
-    return sentry_apply.Run(org, slug, repository, frozenset(ids), intake.edges.now())
+    return sentry_apply.Run(org, slug, repository, frozenset(ids))
 
 
 def _resume(intake: _Intake, org: str, mapped: dict, reader,
@@ -307,43 +307,24 @@ def _judge(intake: _Intake, reader, org: str, slug: str,
     return _context(intake, org, slug, repository, ids), verdicts
 
 
-def _candidates(reader, org: str, slug: str, backlog: dict) -> dict[str, dict]:
-    """The listed issues and the backlog ones no longer listed, by id."""
-    found = {str(i["id"]): i for i in reader.list_issues(org, slug)}
-    for issue_id in backlog.keys() - found.keys():
-        found[issue_id] = find_issue(reader, org, issue_id)
-    # An id names a record file.
-    return {i: issue for i, issue in found.items() if i.isdigit()}
-
-
-def _wait_in_backlog(intake: _Intake, org: str, slug: str, issue_id: str,
-                     issue: dict) -> None:
-    """Save it while Sentry still says when it entered the inbox."""
-    if issue.get("inbox"):
-        intake.store.add_backlog(org, slug, issue_id,
-                                 sentry_apply.entered_review(issue) or intake.edges.now())
-
-
 def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:
-    """The most frequent eligible issues, up to CAP. Every eligible one is in
-    the backlog until its verdict is applied; the others leave it."""
-    backlog = intake.store.backlog(org, slug)
+    """The most frequent eligible issues, up to CAP. The others stay
+    unresolved, so a later run lists them again."""
     # Pending: its attempt is finished first, so a new verdict can't post twice.
     unfinished = set(intake.store.pending(org, slug))
     ready = {}
-    for issue_id, issue in _candidates(reader, org, slug, backlog).items():
-        if not sentry_apply.eligible(issue, slug, backlog.get(issue_id), intake.edges.now()):
-            intake.store.drop_backlog(org, issue_id)
-            continue
-        _wait_in_backlog(intake, org, slug, issue_id, issue)
-        if issue_id not in unfinished:
+    for issue in reader.list_issues(org, slug):
+        issue_id = str(issue["id"])
+        if (issue_id.isdigit()   # an id names a record file
+                and issue_id not in unfinished
+                and sentry_apply.eligible(issue, slug, intake.store.record(org, issue_id))):
             ready[issue_id] = int(issue.get("count") or 0)
     return sorted(ready, key=ready.get, reverse=True)[:CAP]
 
 
 def _prefetch(reader, org: str, ids: list[str]) -> list[dict]:
     """What the session reads of each issue. One gone since it was chosen is
-    left out; the next run drops it from the backlog."""
+    left out."""
     found = {i: find_issue(reader, org, i) for i in ids}
     return [{"id": i, "short": sentry_text.short_name(issue, i),
              "details": f"{sentry_text.facts(issue)}\n\n"

@@ -195,7 +195,7 @@ gh label create human-required --repo OWNER/REPO \
 
 ### Sentry intake
 
-The intake judges the for-review issues of every project with a `sentry:` block
+The intake judges the unresolved issues of every project with a `sentry:` block
 in a headless Claude session, files or archives them, and sends one Telegram
 report per project. `agent-ops-sentry.timer` runs `--sentry`, which queues
 `<state_dir>/sentry-request.json`. A dispatcher pass then opens a herdr tab
@@ -241,7 +241,7 @@ deploy both together with the timers stopped.
 
 **Before the job is unpaused**, run these live checks on a throwaway Sentry
 issue with the real tokens and image: list it, add a note (as the integration),
-mark reviewed, archive it, and read it through the MCP under `dontAsk`. Check
+archive it, and read it through the MCP under `dontAsk`. Check
 that the MCP's feedback tool is refused. The API region of a non-US organization
 is unverified too.
 

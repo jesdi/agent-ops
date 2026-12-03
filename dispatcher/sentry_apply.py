@@ -9,7 +9,6 @@ import logging
 import subprocess
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from pathlib import Path
 
 from dispatcher import sentry_text
@@ -24,9 +23,9 @@ LABELS = ("bug", "sentry-source")
 MAX_VERDICTS = 20
 MAX_BYTES = 64 * 1024
 MAX_REASON = 200
-AGED_OUT = timedelta(days=7)   # Sentry's own for-review window
-STEPS = {"bug": ("file", "note", "review"),
-         "duplicate": ("comment", "note", "review"),
+# A record from before Sentry dropped its inbox may list a "review" step done.
+STEPS = {"bug": ("file", "note"),
+         "duplicate": ("comment", "note"),
          "ignore": ("note", "archive")}
 
 
@@ -44,11 +43,7 @@ class Remapped(Exception):
 
 class Superseded(Exception):
     """The issue changed since its verdict, which no longer applies to it.
-    `back_since`: it waits to be judged again, for review since then."""
-
-    def __init__(self, why: str, back_since: datetime | None = None):
-        super().__init__(why)
-        self.back_since = back_since
+    Still unresolved and untracked, it is listed and judged again."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +53,6 @@ class Run:
     project: str
     repository: Repository
     ids: frozenset[str]   # the prefetched Sentry issue ids
-    now: datetime
 
 
 @dataclass
@@ -119,12 +113,12 @@ def read_verdicts(path: Path, ids: frozenset[str]) -> list[dict]:
 
 # -- one issue ----------------------------------------------------------------
 
-def eligible(issue: dict, project: str, added: datetime | None, now: datetime) -> bool:
-    """In the project, unresolved, and still for review: in the inbox, or in
-    the backlog since long enough that Sentry aged it out."""
-    aged_out = added is not None and now - added > AGED_OUT
+def eligible(issue: dict, project: str, record: Record) -> bool:
+    """In the project, unresolved, and not tracked on GitHub by a completed
+    verdict. What ends an `ignore` is its archive: an archived issue is not
+    unresolved until it escalates, and then it is judged again."""
     return (_in_project(issue, project) and issue.get("status") == "unresolved"
-            and bool(issue.get("inbox") or aged_out))
+            and not record.tracked)
 
 
 def _in_project(issue: dict, project: str) -> bool:
@@ -161,15 +155,8 @@ class _Job:
     def save(self) -> None:
         self.store.save(self.run.org, self.issue_id, self.record)
 
-    def close(self, back_since: datetime | None = None) -> None:
-        """End the attempt, if there is one; `filed` stays. The backlog entry
-        goes too, or, for an issue waiting to be judged again, is saved with
-        `back_since`. It changes first: a crash in between leaves the attempt
-        to finish, not an eligible issue whose next attempt would post again."""
-        if back_since:
-            self.store.add_backlog(self.run.org, self.run.project, self.issue_id, back_since)
-        else:
-            self.store.drop_backlog(self.run.org, self.issue_id, self.run.project)
+    def close(self) -> None:
+        """End the attempt, if there is one; `filed` and `duplicate` stay."""
         if self.record.pending:
             self.record.pending = None
             self.save()
@@ -190,42 +177,18 @@ def _url(repo: str, number: int | None) -> str:
     return f"https://github.com/{repo}/issues/{number}"
 
 
-def entered_review(issue: dict) -> datetime | None:
-    """When the issue entered Sentry's inbox, if it is there and Sentry says."""
-    added = (issue.get("inbox") or {}).get("date_added")
-    return datetime.fromisoformat(added) if added else None
-
-
-def _review_entry(issue: dict) -> list:
-    """What tells one stay in Sentry's inbox from the next."""
-    inbox = issue.get("inbox") or {}
-    return [inbox.get("date_added"), inbox.get("reason")]
-
-
 def _escalating(issue: dict) -> bool:
     return issue.get("substatus") == "escalating"
 
 
 def _came_back(pending: Pending, issue: dict) -> bool:
-    """It entered review again or escalated since it was judged."""
-    reentered = issue.get("inbox") and _review_entry(issue) != pending.entered
-    return bool(reentered) or (_escalating(issue) and not pending.escalating)
+    """It escalated since it was judged."""
+    return _escalating(issue) and not pending.escalating
 
 
 def _is_archived(issue: dict) -> bool:
     return (issue.get("status"), issue.get("substatus")) == (
         "ignored", "archived_until_escalating")
-
-
-def _back_since(job: _Job, issue: dict) -> datetime:
-    """When an issue that came back entered review. Sentry clears for_review
-    after about 7 days, so the backlog keeps it in line, and selection may
-    have dropped its entry while it was archived. With no date left, one out
-    of the inbox has aged out, so it stays eligible, not "entered today"."""
-    known = entered_review(issue) or job.store.backlog_added(job.run.org, job.issue_id)
-    if known:
-        return known
-    return job.run.now if issue.get("inbox") else job.run.now - AGED_OUT - timedelta(days=1)
 
 
 def _read_current(job: _Job) -> dict:
@@ -234,8 +197,7 @@ def _read_current(job: _Job) -> dict:
     and was undone looks like one that never landed, except for `_came_back`."""
     issue = job.read()
     if _came_back(job.pending, issue):
-        raise Superseded("it came back for review after its verdict",
-                         back_since=_back_since(job, issue))
+        raise Superseded("it escalated after its verdict")
     if (job.pending.verdict == "ignore" and issue.get("status") != "unresolved"
             and not _is_archived(issue)):
         raise Superseded("no longer unresolved")
@@ -360,6 +322,7 @@ def _comment(job: _Job) -> None:
     assert pending.duplicate_of is not None   # _check_target
     if _commented_on_target(job, pending.duplicate_of):
         pending.outcome = "duplicate"
+        job.record.duplicate = job.link
     else:
         pending.verdict, pending.downgraded = "bug", True
 
@@ -387,14 +350,6 @@ def _note(job: _Job) -> None:
         raise Unconfirmed("the note is not there")
 
 
-def _review(job: _Job) -> None:
-    if not _read_current(job).get("inbox"):
-        return
-    job.sentry.mark_reviewed(job.run.org, job.issue_id)
-    if job.read().get("inbox"):
-        raise Unconfirmed("still for review")
-
-
 def _archive(job: _Job) -> None:
     if _is_archived(_read_current(job)):
         return
@@ -403,8 +358,7 @@ def _archive(job: _Job) -> None:
         raise Unconfirmed("not archived until escalating")
 
 
-_STEP = {"file": _file, "comment": _comment, "note": _note,
-         "review": _review, "archive": _archive}
+_STEP = {"file": _file, "comment": _comment, "note": _note, "archive": _archive}
 
 
 def _next_step(pending: Pending) -> str | None:
@@ -453,7 +407,7 @@ def _complete(job: _Job, report: Report) -> None:
     except Superseded as e:
         if job.pending.outcome:   # its GitHub step still happened
             _account(job, report)
-        _skip(job, f"{short}: {e}", report, back_since=e.back_since)
+        _skip(job, f"{short}: {e}", report)
     except Exception as e:  # one issue never stops the others
         log.warning("sentry %s/%s left pending", job.run.org, job.issue_id, exc_info=True)
         report.pending.append(f"{short}: {why(e)}")
@@ -463,11 +417,10 @@ def _complete(job: _Job, report: Report) -> None:
         job.close()
 
 
-def _skip(job: _Job, line: str, report: Report, back_since: datetime | None = None) -> None:
-    """End the attempt, if any. An issue for review is listed, and so judged,
-    again; one that came back is kept in the backlog too, so it still is
-    once it ages out of the inbox."""
-    job.close(back_since)
+def _skip(job: _Job, line: str, report: Report) -> None:
+    """End the attempt, if any. One still eligible is listed, and so judged,
+    again."""
+    job.close()
     report.skipped.append(line)
 
 
@@ -476,15 +429,14 @@ def _start(job: _Job, verdict: dict, report: Report) -> None:
     run = job.run
     issue = find_issue(job.sentry, run.org, job.issue_id)
     short = sentry_text.short_name(issue, job.issue_id)
-    added = job.store.backlog_added(run.org, job.issue_id)
-    if not eligible(issue, run.project, added, run.now):
+    if not eligible(issue, run.project, job.record):
         _skip(job, f"{short}: no longer eligible", report)
         return
     job.record.pending = Pending(
         attempt=uuid.uuid4().hex[:12], project=run.project, repo=job.repo, short=short,
         verdict=verdict["verdict"], duplicate_of=verdict.get("duplicate_of"),
         reason=" ".join(verdict["reason"].split())[:MAX_REASON],
-        entered=_review_entry(issue), escalating=_escalating(issue))
+        escalating=_escalating(issue))
     job.save()
     _complete(job, report)
 
