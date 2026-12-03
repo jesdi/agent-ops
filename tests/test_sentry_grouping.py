@@ -242,3 +242,36 @@ def test_a_group_whose_bug_was_filed_before_comments_what_its_issue_misses(world
     assert any("issues/4503/" in r for r in replies)
     for issue_id in ("4502", "4503"):
         assert world.store().record(ORG, issue_id).duplicate == url(655)
+
+
+def test_a_group_whose_recovered_issue_is_closed_files_nothing_new(world):
+    world.github.existing(655, state="CLOSED", labels=LABELS,
+                          body=f"The crash.\n\n{marker()}")
+    report = world.apply(*three_same_cause(world))
+    assert world.github.created() == [] and world.github.count("comment") == 0
+    for issue_id in ("4502", "4503"):
+        assert world.store().record(ORG, issue_id).duplicate == url(655)
+    assert report.counts == {"bug": 1, "ignore": 0, "duplicate": 2}
+
+
+def test_a_short_id_quoted_in_the_issue_does_not_count_as_listed(world):
+    world.github.existing(655, labels=LABELS, body=(
+        f"```\n| - PE-FRONTEND-3B: quoted\n| - PE-FRONTEND-3C: quoted\n```\n\n{marker()}"))
+    world.apply(*three_same_cause(world))
+    assert world.github.count("comment") == 2
+
+
+def test_a_duplicate_resolved_while_a_bug_is_filed_is_not_commented(world):
+    world.sentry.add(sentry_issue("4502", "PE-FRONTEND-3B"))
+    world.github.existing(640)
+    create = world.github.create_issue
+
+    def create_issue(repo, title, body, labels=()):
+        world.sentry.issues["4502"]["status"] = "resolved"
+        return create(repo, title, body, labels)
+
+    world.github.create_issue = create_issue
+    report = world.apply(verdict("bug"), verdict("duplicate", "4502", duplicate_of=640))
+    assert world.github.count("comment") == 0 and world.sentry.texts["4502"] == []
+    assert report.skipped == ["PE-FRONTEND-3B: no longer unresolved"]
+    assert not world.store().record(ORG, "4502").tracked

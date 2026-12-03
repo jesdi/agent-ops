@@ -247,21 +247,32 @@ def _marked(job: _Job, issues: list[dict]) -> int | None:
     return next((i["number"] for i in issues if _carries_marker(job, i)), None)
 
 
-def _by_number(job: _Job) -> dict[int, dict]:
-    """The issues of the attempt's repository. Every GitHub write of an attempt
-    comes after this, so none goes to a repository it was not judged for."""
+def _same_repo(job: _Job) -> None:
     if job.pending.repo != job.repo:
         raise Remapped(f"its GitHub write is for {job.pending.repo},"
                        f" and {job.run.project} now maps to {job.repo}")
+
+
+def _by_number(job: _Job) -> dict[int, dict]:
+    """The issues of the attempt's repository. Every GitHub write of an attempt
+    comes after this, so none goes to a repository it was not judged for."""
+    _same_repo(job)
     return {i["number"]: i for i in job.github.repo_issues(job.repo)}
+
+
+def _unresolved(job: _Job) -> dict:
+    """The issue, before a first GitHub write about it: every verdict is
+    saved before the run's first write, and it may be resolved since."""
+    issue = job.read()
+    if issue.get("status") != "unresolved":
+        raise Superseded("no longer unresolved")
+    return issue
 
 
 def _create(job: _Job) -> int:
     """File it while it is unresolved, with its same-cause issues still in
     the project."""
-    issue = job.read()
-    if issue.get("status") != "unresolved":
-        raise Superseded("no longer unresolved")
+    issue = _unresolved(job)
     event = find_event(job.sentry, job.run.org, job.issue_id)
     group = [found for member in job.pending.group
              if _in_project(found := find_issue(job.sentry, job.run.org, member),
@@ -328,7 +339,7 @@ def _commented(job: _Job, number: int) -> bool:
 
 def _post_comment(job: _Job, number: int) -> None:
     job.github.comment(job.run.repository, number,
-                       f"Sentry reports this again.\n\n{sentry_text.facts(job.read())}"
+                       f"Sentry reports this again.\n\n{sentry_text.facts(_unresolved(job))}"
                        f"\n\n<!-- {job.tag} -->")
     if not _commented(job, number):
         raise Unconfirmed(f"the comment on #{number} is not there")
@@ -361,20 +372,26 @@ def _same_cause_issue(job: _Job) -> int:
 
 def _listed(job: _Job, number: int) -> bool:
     """The group's issue lists it: the group filed it. One filed earlier,
-    and found by its marker, may not."""
-    issue = _fetch(job, _by_number(job), number) or {}
-    return f"- {job.pending.short}: " in (issue.get("body") or "")
+    and found by its marker, may not. Quoted text can't start a line with
+    `- `: its lines start with `| `."""
+    _same_repo(job)
+    issue = job.github.repo_issue(job.repo, number) or {}
+    entry = f"- {job.pending.short}: "
+    return any(line.startswith(entry) for line in (issue.get("body") or "").splitlines())
 
 
 def _comment(job: _Job) -> None:
     """Comment on the duplicate target; without one the verdict becomes `bug`.
-    A same-cause issue of the run that its group's issue lists needs none."""
+    A same-cause issue is linked to its group's issue even when that is
+    closed, so the group never files more than one; one the issue does not
+    list is commented on, when it is open."""
     pending = job.pending
     if pending.same_as:
         pending.duplicate_of = _same_cause_issue(job)
-        if _listed(job, pending.duplicate_of):
-            pending.outcome = "duplicate"
-            return
+        if not _listed(job, pending.duplicate_of):
+            _commented_on_target(job, pending.duplicate_of)
+        pending.outcome = "duplicate"
+        return
     assert pending.duplicate_of is not None   # _check_target
     if _commented_on_target(job, pending.duplicate_of):
         pending.outcome = "duplicate"
