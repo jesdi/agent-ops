@@ -27,9 +27,11 @@ Give every issue in `issues.json` exactly one verdict:
 When unsure between `bug` and `ignore`, choose `bug`.
 
 One defect often raises several Sentry issues: the same root cause seen from
-different endpoints, jobs or exception types. Give one of them `bug` and every
-other one `duplicate` with `same_as` set to that one's `id`: a single GitHub
-issue is filed for the group and lists them all. A `same_as` always names a
+different endpoints, jobs or exception types. When an open issue in
+`github-issues.json` already describes that defect, give each of them
+`duplicate` with its number in `duplicate_of`. Otherwise give one of them `bug`
+and every other one `duplicate` with `same_as` set to that one's `id`: a
+single GitHub issue is filed for the group and lists them all. A `same_as` always names a
 `bug`, never another `duplicate`. Group only issues you have checked share
 one cause; different defects in the same code each get their own `bug`.
 

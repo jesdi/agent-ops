@@ -72,22 +72,23 @@ def _frames(exception: dict) -> list[str]:
     return [_frame(f) for f in own[:TOP_FRAMES]]
 
 
-def _logged(event: dict) -> str:
+def _first(*values: object) -> str:
+    return str(next(filter(None, values), ""))
+
+
+def _logged(event: dict) -> object:
     """The message of an event logged without an exception."""
-    for entry in event.get("entries") or ():
-        if entry.get("type") == "message":
-            data = _part(entry, "data")
-            return data.get("formatted") or data.get("message") or ""
-    return ""
+    entries = [e for e in event.get("entries") or () if e.get("type") == "message"]
+    return _part(entries[0] if entries else {}, "data").get("formatted")
 
 
 def _error(issue: dict, event: dict) -> tuple[str, str]:
     """The error's type and message; a logged error has only a message,
     which Sentry also keeps as the issue title."""
     exception, metadata = _exception(event), _part(issue, "metadata")
-    return (str(exception.get("type") or metadata.get("type") or ""),
-            str(exception.get("value") or metadata.get("value") or _logged(event)
-                or metadata.get("title") or issue.get("title") or ""))
+    return (_first(exception.get("type"), metadata.get("type")),
+            _first(exception.get("value"), metadata.get("value"), _logged(event),
+                   metadata.get("title"), issue.get("title")))
 
 
 def title(issue: dict, event: dict, short: str) -> str:
@@ -143,6 +144,7 @@ def issue_body(org: str, issue_id: str, issue: dict, event: dict, reason: str = 
                group: list[dict] = ()) -> str:
     """`reason` is the session's, which read the untrusted data: it is quoted
     like that data."""
-    diagnosis = f"{DIAGNOSIS}\n\n{_block(reason)}\n\n" if reason.strip() else ""
+    reason = _clip(reason, 1000).strip()
+    diagnosis = f"{DIAGNOSIS}\n\n{_block(reason)}\n\n" if reason else ""
     return (f"Filed from Sentry.\n\n{facts(issue)}\n\n{_grouped(list(group))}"
             f"{quoted(issue, event)}\n\n{diagnosis}{marker(org, issue_id)}\n")
