@@ -114,11 +114,13 @@ def read_verdicts(path: Path, ids: frozenset[str]) -> list[dict]:
 # -- one issue ----------------------------------------------------------------
 
 def eligible(issue: dict, project: str, record: Record) -> bool:
-    """In the project, unresolved, and not tracked on GitHub by a completed
-    verdict. What ends an `ignore` is its archive: an archived issue is not
-    unresolved until it escalates, and then it is judged again."""
+    """In the project, unresolved, with no attempt pending (for any Sentry
+    project: it is finished first, so a new verdict can't post twice), and not
+    tracked on GitHub by a completed verdict. What ends an `ignore` is its
+    archive: an archived issue is not unresolved until it escalates, and then
+    it is judged again."""
     return (_in_project(issue, project) and issue.get("status") == "unresolved"
-            and not record.tracked)
+            and not record.pending and not record.tracked)
 
 
 def _in_project(issue: dict, project: str) -> bool:

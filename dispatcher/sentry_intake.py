@@ -313,12 +313,8 @@ def _choose(intake: _Intake, reader, org: str, slug: str) -> list[str]:
     ready = {}
     for issue in reader.list_issues(org, slug):
         issue_id = str(issue["id"])
-        if not issue_id.isdigit():   # an id names a record file
-            continue
-        record = intake.store.record(org, issue_id)
-        # Pending, for any Sentry project: its attempt is finished first, so a
-        # new verdict can't post twice.
-        if not record.pending and sentry_apply.eligible(issue, slug, record):
+        if issue_id.isdigit() and sentry_apply.eligible(   # an id names a record file
+                issue, slug, intake.store.record(org, issue_id)):
             ready[issue_id] = int(issue.get("count") or 0)
     return sorted(ready, key=ready.get, reverse=True)[:CAP]
 
