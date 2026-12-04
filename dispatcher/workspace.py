@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -690,11 +691,12 @@ def reset_to_base(repository: Repository, wt: str, branch: str, base: str,
     if head != branch:
         raise ResetError(f"the worktree is on {head!r}, not on {branch!r}")
     ref = f"refs/remotes/origin/{base}"
+    _refuse_foreign_store(repository, wt, env)
     _refuse_foreign_origin(repository, wt, env)
     _refuse_tampered_store(wt, env)
     _quiet_git(wt, env, "fetch", "origin", f"+refs/heads/{base}:{ref}",
                cwd=repository.clone_path)
-    tip = _quiet_git(wt, env, "rev-parse", "--verify", ref)
+    tip = _quiet_git(wt, env, "rev-parse", "--verify", ref, cwd=repository.clone_path)
     files = _verified_files(wt, env, tip)
     _quiet_git(wt, env, "reset", "--hard", tip)
     _quiet_git(wt, env, "clean", "-ffd", "--", ".", ":(exclude).agent")
@@ -706,6 +708,17 @@ def reset_to_base(repository: Repository, wt: str, branch: str, base: str,
 # Files of a git directory that swap or add objects or history behind a name: the
 # session could write them; a clone made by `git clone` has none.
 _TAMPERING = ("objects/info/alternates", "objects/info/http-alternates", "info/grafts")
+
+
+def _refuse_foreign_store(repository: Repository, wt: str, env: dict | None) -> None:
+    """Refuse a worktree whose `.git` file, which the session could rewrite, names a
+    repository other than the configured clone: its refs and objects would be the
+    session's, and the reset and every check after the fetch read them."""
+    def common(where: str) -> str:
+        return os.path.realpath(_quiet_git(wt, env, "rev-parse", "--path-format=absolute",
+                                           "--git-common-dir", cwd=where))
+    if common(wt) != common(repository.clone_path):
+        raise ResetError("the worktree is not a worktree of the configured clone; refusing to fetch")
 
 
 def _refuse_tampered_store(wt: str, env: dict | None) -> None:
@@ -725,7 +738,7 @@ def _verified_files(wt: str, env: dict | None, tip: str) -> dict[bytes, tuple[by
     session could write and trusted only because each object, the tip's commit, its
     trees and their blobs, hashes to its name. git does not rehash a tree or blob it
     reads, so a forged one would otherwise be checked out under the real name.
-    Submodules are left out."""
+    A submodule's commit is not read: it is never checked out."""
     (commit,) = _read_verified(wt, env, [tip], "commit")
     if not commit.startswith(b"tree "):
         raise ResetError(f"the base commit {tip} has no tree; refusing the base")
@@ -737,10 +750,8 @@ def _verified_files(wt: str, env: dict | None, tip: str) -> dict[bytes, tuple[by
             for mode, path, name in _tree_entries(data, prefix, width):
                 if mode == b"40000":
                     trees[path + b"/"] = name
-                    files[path] = (mode, name)
-                elif mode != b"160000":
-                    files[path] = (mode, name)
-    blobs = sorted({name for mode, name in files.values() if mode != b"40000"})
+                files[path] = (mode, name)
+    blobs = sorted({name for mode, name in files.values() if mode not in (b"40000", b"160000")})
     for _ in _read_verified(wt, env, blobs, "blob"):
         pass
     return files
@@ -756,47 +767,92 @@ def _tree_entries(data: bytes, prefix: bytes, width: int):
         raise ResetError("a base tree could not be parsed; refusing the base")
 
 
-def _object_name(kind: bytes, data: bytes, like: str) -> str:
-    algo = "sha1" if len(like) == 40 else "sha256"
-    return hashlib.new(algo, kind + b" %d\0" % len(data) + data).hexdigest()
+_CHUNK = 1 << 20
+
+
+def _hashed(kind: bytes, size: int, chunks, like: str) -> str:
+    """The object name of `size` bytes of `kind` read from `chunks`, in the hash
+    of `like`; a short read names no object."""
+    h = hashlib.new("sha1" if len(like) == 40 else "sha256", kind + b" %d\0" % size)
+    for chunk in chunks:
+        h.update(chunk)
+        size -= len(chunk)
+    return h.hexdigest() if size == 0 else ""
+
+
+def _read(stream, size: int):
+    while size > 0:
+        chunk = stream.read(min(size, _CHUNK))
+        if not chunk:
+            return
+        size -= len(chunk)
+        yield chunk
 
 
 def _read_verified(wt: str, env: dict | None, names: list[str], kind: str):
     """The content of each named object of type `kind`, in order, each checked to
-    hash to its name. One `git cat-file --batch`, read as it streams."""
-    with tempfile.TemporaryFile() as ask:
-        ask.write("".join(f"{n}\n" for n in names).encode())
-        ask.seek(0)
-        with subprocess.Popen(["git", *_quiet_options(wt, wt, env), "cat-file", "--batch"],
-                              cwd=wt, env=env, stdin=ask, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as cat:
-            for name in names:
-                head = cat.stdout.readline().split()
-                if len(head) != 3 or head[0].decode() != name or head[1].decode() != kind:
-                    raise ResetError(f"the base {kind} {name} is missing; refusing the base")
-                data = cat.stdout.read(int(head[2]))
-                cat.stdout.read(1)
-                if _object_name(head[1], data, name) != name:
-                    raise ResetError(f"the base {kind} {name} does not hash to its name;"
-                                     " refusing the base")
-                yield data
+    hash to its name: one `git cat-file --batch`, read as it streams, given five
+    minutes. A blob is hashed in chunks and not kept (None)."""
+    try:
+        with tempfile.TemporaryFile() as ask:
+            ask.write("".join(f"{n}\n" for n in names).encode())
+            ask.seek(0)
+            with subprocess.Popen(["git", *_quiet_options(wt, wt, env), "cat-file", "--batch"],
+                                  cwd=wt, env=env, stdin=ask, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as cat:
+                deadline = threading.Timer(300, cat.kill)
+                deadline.start()
+                try:
+                    for name in names:
+                        yield _one_verified(cat.stdout, name, kind)
+                finally:
+                    deadline.cancel()
+                    cat.kill()
+    except OSError as exc:
+        raise ResetError(f"git cat-file could not run: {exc}") from exc
+
+
+def _one_verified(stream, name: str, kind: str) -> bytes | None:
+    head = stream.readline().split()
+    if len(head) != 3 or head[0].decode() != name or head[1].decode() != kind:
+        raise ResetError(f"the base {kind} {name} is missing; refusing the base")
+    size, kept = int(head[2]), []
+    chunks = _read(stream, size)
+    if kind != "blob":
+        kept = list(chunks)
+        chunks = kept
+    if _hashed(head[1], size, chunks, name) != name:
+        raise ResetError(f"the base {kind} {name} does not hash to its name; refusing the base")
+    stream.read(1)
+    return b"".join(kept) if kind != "blob" else None
 
 
 def _refuse_changed_files(wt: str, files: dict[bytes, tuple[bytes, str]]) -> None:
-    """Every folder of the base is a real folder and every file holds, byte for byte,
-    the verified blob: an index the session wrote can make a reset keep a file."""
+    """Every folder of the base is a real folder, every submodule an empty one, and
+    every file holds, byte for byte and with its executable bit, the verified blob:
+    an index the session wrote can make a reset keep a file.
+    ponytail: raw bytes, so a base whose .gitattributes converts on checkout (eol=crlf,
+    working-tree-encoding) is refused; the box's repositories have none."""
     root = os.fsencode(wt)
     for path, (mode, name) in files.items():
-        full = os.path.join(root, path)
         try:
-            st = os.lstat(full)
-            if mode == b"40000":
-                ok = stat.S_ISDIR(st.st_mode)
-            elif mode == b"120000":
-                ok = stat.S_ISLNK(st.st_mode) and _object_name(b"blob", os.readlink(full), name) == name
-            else:
-                ok = stat.S_ISREG(st.st_mode) and _object_name(b"blob", Path(os.fsdecode(full)).read_bytes(), name) == name
+            ok = _matches(os.path.join(root, path), mode, name)
         except OSError:
             ok = False
         if not ok:
             raise ResetError(f"{os.fsdecode(path)!r} is not the base's after the reset")
+
+
+def _matches(full: bytes, mode: bytes, name: str) -> bool:
+    st = os.lstat(full)
+    if mode == b"40000":
+        return stat.S_ISDIR(st.st_mode)
+    if mode == b"160000":
+        return stat.S_ISDIR(st.st_mode) and not os.listdir(full)
+    if mode == b"120000":
+        target = os.readlink(full)
+        return stat.S_ISLNK(st.st_mode) and _hashed(b"blob", len(target), [target], name) == name
+    if not stat.S_ISREG(st.st_mode) or bool(st.st_mode & 0o100) != (mode == b"100755"):
+        return False
+    with open(full, "rb") as f:
+        return _hashed(b"blob", st.st_size, _read(f, st.st_size), name) == name

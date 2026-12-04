@@ -173,6 +173,53 @@ def test_a_base_file_turned_into_a_symlink_stops_spec(tmp_path, monkeypatch):
     _stops_spec_and_reports(b)
 
 
+def test_a_worktree_pointed_at_another_repository_stops_spec(tmp_path, monkeypatch):
+    b = box(tmp_path, monkeypatch)
+    b.mess()
+    evil = tmp_path / "evil"
+    git(tmp_path, "clone", "-q", str(b.origin), str(evil))
+    git(evil, "checkout", "-q", "-b", git(b.wt, "rev-parse", "--abbrev-ref", "HEAD"))
+    (evil / "tracked.txt").write_text(EVIL)
+    git(evil, "commit", "-qam", "x")
+    git(evil, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(evil, "config", "remote.origin.url", b.url)
+    b.report()
+    (b.wt / ".git").write_text(f"gitdir: {evil / '.git'}\n")
+    refused(b)
+
+
+def test_a_base_script_made_not_executable_stops_spec(tmp_path, monkeypatch):
+    b = box(tmp_path, monkeypatch)
+    (b.origin / "run.sh").write_text("#!/bin/sh\n")
+    os.chmod(b.origin / "run.sh", 0o755)
+    git(b.origin, "add", "run.sh")
+    git(b.origin, "commit", "-m", "script")
+    b.mess()
+    git(b.wt, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+    git(b.wt, "update-index", "--skip-worktree", "run.sh")
+    os.chmod(b.wt / "run.sh", 0o644)
+    b.report()
+    _stops_spec_and_reports(b)
+
+
+def test_a_populated_submodule_stops_spec(tmp_path, monkeypatch):
+    b = box(tmp_path, monkeypatch)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    git(sub, "init", "-q", "-b", "main")
+    (sub / "lib.txt").write_text("lib\n")
+    git(sub, "add", ".")
+    git(sub, "commit", "-qm", "lib")
+    git(b.origin, "update-index", "--add", "--cacheinfo",
+        f"160000,{git(sub, 'rev-parse', 'HEAD')},sub")
+    git(b.origin, "commit", "-qm", "gitlink")
+    b.mess()
+    git(tmp_path, "clone", "-q", str(sub), str(b.wt / "sub"))
+    (b.wt / "sub" / "lib.txt").write_text(EVIL)
+    b.report()
+    _stops_spec_and_reports(b)
+
+
 def test_a_packed_clone_with_links_modes_and_folders_resets_and_reaches_spec(
         tmp_path, monkeypatch):
     b = box(tmp_path, monkeypatch)
@@ -197,7 +244,7 @@ def test_a_packed_clone_with_links_modes_and_folders_resets_and_reaches_spec(
 
 def test_forge_writes_an_object_git_reads_under_the_name_it_was_given(tmp_path):
     """The forgery helper does what the tests above rely on."""
-    git(tmp_path, "init", "-q")
+    git(tmp_path, "init", "-q", "--object-format=sha1")
     real = hashlib.sha1(b"blob 5\0base\n").hexdigest()
     forge(tmp_path / ".git" / "objects", real, "blob", EVIL.encode())
     assert git(tmp_path, "cat-file", "-p", real) == EVIL.strip()
