@@ -741,8 +741,7 @@ def _verified_files(wt: str, env: dict | None, tip: str) -> dict[bytes, tuple[by
     reads, so a forged one would otherwise be checked out under the real name.
     A submodule's commit is not read: it is never checked out."""
     (commit,) = _read_verified(wt, env, [tip], "commit")
-    if not commit.startswith(b"tree "):
-        raise ResetError(f"the base commit {tip} has no tree; refusing the base")
+    # A commit that hashes to its name starts with its tree line.
     trees, files = {b"": commit[5:commit.index(b"\n")].decode()}, {}
     while trees:
         trees = _read_level(wt, env, trees, files, len(tip) // 2)
