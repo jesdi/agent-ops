@@ -1,6 +1,7 @@
 """Per-task worktree provisioning and merged-task teardown. Worktrees of crashed/failed tasks are never auto-deleted — preserved for autopsy."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -568,22 +570,26 @@ _UNSAFE_KEYS = re.compile(
 
 def _quiet_git(wt: str, env: dict | None, *args: str, cwd: str | None = None) -> str:
     """One git call whose output is returned, on a repository whose metadata a
-    session could write: no hook runs, no fsmonitor command, no content filter of
-    the repository's config (each one's smudge, clean and process are emptied),
-    and a repository config that makes git run a command or go elsewhere
-    (_UNSAFE_KEYS) is refused."""
+    session could write: no hook runs, no fsmonitor command, no replace ref swaps an
+    object, no content filter of the repository's config (each one's smudge, clean
+    and process are emptied), and a repository config that makes git run a command
+    or go elsewhere (_UNSAFE_KEYS) is refused."""
     cwd = cwd or wt
+    return _run_git(_quiet_options(wt, cwd, env), args, cwd, env)
+
+
+def _quiet_options(wt: str, cwd: str, env: dict | None) -> list[str]:
     # Only the repository's own config can have been written by the session; read
     # where the command runs, and in the worktree, whose own config also applies.
     raw = set().union(*(_local_keys(where, env) for where in {wt, cwd}))
     _refuse_unsafe(raw)
     drivers = _filter_drivers(raw)
-    off = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+    # --no-replace-objects also reaches the git processes this one starts.
+    return ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
            "-c", "protocol.ext.allow=never",
            *(arg for d in drivers for arg in (
                "-c", f"filter.{d}.smudge=", "-c", f"filter.{d}.clean=",
                "-c", f"filter.{d}.process=", "-c", f"filter.{d}.required=false"))]
-    return _run_git(off, args, cwd, env)
 
 
 def _local_keys(where: str, env: dict | None) -> set[str]:
@@ -685,10 +691,112 @@ def reset_to_base(repository: Repository, wt: str, branch: str, base: str,
         raise ResetError(f"the worktree is on {head!r}, not on {branch!r}")
     ref = f"refs/remotes/origin/{base}"
     _refuse_foreign_origin(repository, wt, env)
+    _refuse_tampered_store(wt, env)
     _quiet_git(wt, env, "fetch", "origin", f"+refs/heads/{base}:{ref}",
                cwd=repository.clone_path)
     tip = _quiet_git(wt, env, "rev-parse", "--verify", ref)
+    files = _verified_files(wt, env, tip)
     _quiet_git(wt, env, "reset", "--hard", tip)
     _quiet_git(wt, env, "clean", "-ffd", "--", ".", ":(exclude).agent")
     if _quiet_git(wt, env, "rev-parse", "HEAD") != tip:
         raise ResetError("the worktree is not on the base after its reset")
+    _refuse_changed_files(wt, files)
+
+
+# Files of a git directory that swap or add objects or history behind a name: the
+# session could write them; a clone made by `git clone` has none.
+_TAMPERING = ("objects/info/alternates", "objects/info/http-alternates", "info/grafts")
+
+
+def _refuse_tampered_store(wt: str, env: dict | None) -> None:
+    """Refuse a clone whose object store reads from elsewhere, whose history is
+    grafted, or that holds a replace ref, before anything is fetched."""
+    dirs = _quiet_git(wt, env, "rev-parse", "--git-dir", "--git-common-dir").splitlines()
+    for d in dirs:
+        for name in _TAMPERING:
+            if os.path.lexists(os.path.join(wt, d, name)):
+                raise ResetError(f"the clone has {name}; refusing to fetch")
+    if _quiet_git(wt, env, "for-each-ref", "--format=%(refname)", "refs/replace/"):
+        raise ResetError("the clone has a replace ref; refusing to fetch")
+
+
+def _verified_files(wt: str, env: dict | None, tip: str) -> dict[bytes, tuple[bytes, str]]:
+    """Every file of the fetched tip, path -> (mode, blob name), read from a store the
+    session could write and trusted only because each object, the tip's commit, its
+    trees and their blobs, hashes to its name. git does not rehash a tree or blob it
+    reads, so a forged one would otherwise be checked out under the real name.
+    Submodules are left out."""
+    (commit,) = _read_verified(wt, env, [tip], "commit")
+    if not commit.startswith(b"tree "):
+        raise ResetError(f"the base commit {tip} has no tree; refusing the base")
+    width = len(tip) // 2
+    trees, files = {b"": commit[5:commit.index(b"\n")].decode()}, {}
+    while trees:
+        level, trees = trees, {}
+        for data, prefix in zip(_read_verified(wt, env, list(level.values()), "tree"), level):
+            for mode, path, name in _tree_entries(data, prefix, width):
+                if mode == b"40000":
+                    trees[path + b"/"] = name
+                    files[path] = (mode, name)
+                elif mode != b"160000":
+                    files[path] = (mode, name)
+    blobs = sorted({name for mode, name in files.values() if mode != b"40000"})
+    for _ in _read_verified(wt, env, blobs, "blob"):
+        pass
+    return files
+
+
+def _tree_entries(data: bytes, prefix: bytes, width: int):
+    i = 0
+    while i < len(data):
+        space, nul = data.index(b" ", i), data.index(b"\0", i)
+        yield data[i:space], prefix + data[space + 1:nul], data[nul + 1:nul + 1 + width].hex()
+        i = nul + 1 + width
+    if i != len(data):
+        raise ResetError("a base tree could not be parsed; refusing the base")
+
+
+def _object_name(kind: bytes, data: bytes, like: str) -> str:
+    algo = "sha1" if len(like) == 40 else "sha256"
+    return hashlib.new(algo, kind + b" %d\0" % len(data) + data).hexdigest()
+
+
+def _read_verified(wt: str, env: dict | None, names: list[str], kind: str):
+    """The content of each named object of type `kind`, in order, each checked to
+    hash to its name. One `git cat-file --batch`, read as it streams."""
+    with tempfile.TemporaryFile() as ask:
+        ask.write("".join(f"{n}\n" for n in names).encode())
+        ask.seek(0)
+        with subprocess.Popen(["git", *_quiet_options(wt, wt, env), "cat-file", "--batch"],
+                              cwd=wt, env=env, stdin=ask, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as cat:
+            for name in names:
+                head = cat.stdout.readline().split()
+                if len(head) != 3 or head[0].decode() != name or head[1].decode() != kind:
+                    raise ResetError(f"the base {kind} {name} is missing; refusing the base")
+                data = cat.stdout.read(int(head[2]))
+                cat.stdout.read(1)
+                if _object_name(head[1], data, name) != name:
+                    raise ResetError(f"the base {kind} {name} does not hash to its name;"
+                                     " refusing the base")
+                yield data
+
+
+def _refuse_changed_files(wt: str, files: dict[bytes, tuple[bytes, str]]) -> None:
+    """Every folder of the base is a real folder and every file holds, byte for byte,
+    the verified blob: an index the session wrote can make a reset keep a file."""
+    root = os.fsencode(wt)
+    for path, (mode, name) in files.items():
+        full = os.path.join(root, path)
+        try:
+            st = os.lstat(full)
+            if mode == b"40000":
+                ok = stat.S_ISDIR(st.st_mode)
+            elif mode == b"120000":
+                ok = stat.S_ISLNK(st.st_mode) and _object_name(b"blob", os.readlink(full), name) == name
+            else:
+                ok = stat.S_ISREG(st.st_mode) and _object_name(b"blob", Path(os.fsdecode(full)).read_bytes(), name) == name
+        except OSError:
+            ok = False
+        if not ok:
+            raise ResetError(f"{os.fsdecode(path)!r} is not the base's after the reset")
