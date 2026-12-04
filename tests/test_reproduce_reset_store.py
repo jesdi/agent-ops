@@ -87,6 +87,18 @@ def test_a_replace_ref_on_a_base_file_stops_spec(tmp_path, monkeypatch):
     refused(b)
 
 
+def test_the_fetch_writes_no_ref_the_clone_s_config_maps_it_to(tmp_path, monkeypatch):
+    b = box(tmp_path, monkeypatch)
+    moved = b.mess()
+    git(b.clone, "config", "--add", "remote.origin.fetch",
+        f"+refs/heads/main:refs/replace/{base_blob(b)}")
+    b.report()
+    b.run()
+    assert b.sessions.stages() == ["reproduce", "spec"]
+    assert b.sessions.spec_seen[0]["head"] == moved
+    assert git(b.clone, "for-each-ref", "refs/replace/") == ""
+
+
 def test_an_alternate_object_store_stops_spec(tmp_path, monkeypatch):
     b = box(tmp_path, monkeypatch)
     b.mess()

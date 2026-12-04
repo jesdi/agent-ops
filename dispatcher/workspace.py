@@ -694,7 +694,8 @@ def reset_to_base(repository: Repository, wt: str, branch: str, base: str,
     _refuse_foreign_store(repository, wt, env)
     _refuse_foreign_origin(repository, wt, env)
     _refuse_tampered_store(wt, env)
-    _quiet_git(wt, env, "fetch", "origin", f"+refs/heads/{base}:{ref}",
+    # --refmap= : the clone's remote.origin.fetch maps the fetched branch to no other ref.
+    _quiet_git(wt, env, "fetch", "--refmap=", "origin", f"+refs/heads/{base}:{ref}",
                cwd=repository.clone_path)
     tip = _quiet_git(wt, env, "rev-parse", "--verify", ref, cwd=repository.clone_path)
     files = _verified_files(wt, env, tip)
@@ -729,7 +730,7 @@ def _refuse_tampered_store(wt: str, env: dict | None) -> None:
         for name in _TAMPERING:
             if os.path.lexists(os.path.join(wt, d, name)):
                 raise ResetError(f"the clone has {name}; refusing to fetch")
-    if _quiet_git(wt, env, "for-each-ref", "--format=%(refname)", "refs/replace/"):
+    if _quiet_git(wt, env, "for-each-ref", "--count=1", "--format=x", "refs/replace/"):
         raise ResetError("the clone has a replace ref; refusing to fetch")
 
 
@@ -768,6 +769,7 @@ def _tree_entries(data: bytes, prefix: bytes, width: int):
 
 
 _CHUNK = 1 << 20
+_MAX_TREE = 64 << 20        # a commit or tree held in memory to be parsed
 
 
 def _hashed(kind: bytes, size: int, chunks, like: str) -> str:
@@ -792,7 +794,8 @@ def _read(stream, size: int):
 def _read_verified(wt: str, env: dict | None, names: list[str], kind: str):
     """The content of each named object of type `kind`, in order, each checked to
     hash to its name: one `git cat-file --batch`, read as it streams, given five
-    minutes. A blob is hashed in chunks and not kept (None)."""
+    minutes and no lazy fetch. A blob is hashed in chunks and not kept (None)."""
+    env = {**(os.environ if env is None else env), "GIT_NO_LAZY_FETCH": "1"}
     try:
         with tempfile.TemporaryFile() as ask:
             ask.write("".join(f"{n}\n" for n in names).encode())
@@ -818,6 +821,8 @@ def _one_verified(stream, name: str, kind: str) -> bytes | None:
         raise ResetError(f"the base {kind} {name} is missing; refusing the base")
     size, kept = int(head[2]), []
     chunks = _read(stream, size)
+    if kind != "blob" and size > _MAX_TREE:
+        raise ResetError(f"the base {kind} {name} is too large to check; refusing the base")
     if kind != "blob":
         kept = list(chunks)
         chunks = kept
