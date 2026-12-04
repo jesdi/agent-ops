@@ -10,12 +10,12 @@
       "package": "0.0.7"
     },
     "file-bug-issue": {
-      "version": "0.1.0",
-      "package": "0.0.7"
+      "version": "0.1.1",
+      "package": "0.0.107"
     },
     "backlog": {
-      "version": "0.1.8",
-      "package": "0.0.27"
+      "version": "0.1.9",
+      "package": "0.0.107"
     },
     "to-spec": {
       "version": "0.1.1",
@@ -34,8 +34,8 @@
       "package": "0.0.18"
     },
     "implement-spec": {
-      "version": "0.1.63",
-      "package": "0.0.104"
+      "version": "0.1.64",
+      "package": "0.0.107"
     },
     "review-diff": {
       "version": "0.1.2",
