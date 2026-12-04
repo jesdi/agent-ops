@@ -743,19 +743,26 @@ def _verified_files(wt: str, env: dict | None, tip: str) -> dict[bytes, tuple[by
     (commit,) = _read_verified(wt, env, [tip], "commit")
     if not commit.startswith(b"tree "):
         raise ResetError(f"the base commit {tip} has no tree; refusing the base")
-    width = len(tip) // 2
     trees, files = {b"": commit[5:commit.index(b"\n")].decode()}, {}
     while trees:
-        level, trees = trees, {}
-        for data, prefix in zip(_read_verified(wt, env, list(level.values()), "tree"), level):
-            for mode, path, name in _tree_entries(data, prefix, width):
-                if mode == b"40000":
-                    trees[path + b"/"] = name
-                files[path] = (mode, name)
+        trees = _read_level(wt, env, trees, files, len(tip) // 2)
     blobs = sorted({name for mode, name in files.values() if mode not in (b"40000", b"160000")})
     for _ in _read_verified(wt, env, blobs, "blob"):
         pass
     return files
+
+
+def _read_level(wt: str, env: dict | None, level: dict[bytes, str],
+                files: dict[bytes, tuple[bytes, str]], width: int) -> dict[bytes, str]:
+    """Add the entries of the verified trees of `level` (folder prefix -> tree name) to
+    `files`; the next level down."""
+    below = {}
+    for data, prefix in zip(_read_verified(wt, env, list(level.values()), "tree"), level):
+        for mode, path, name in _tree_entries(data, prefix, width):
+            if mode == b"40000":
+                below[path + b"/"] = name
+            files[path] = (mode, name)
+    return below
 
 
 def _tree_entries(data: bytes, prefix: bytes, width: int):
@@ -816,20 +823,26 @@ def _read_verified(wt: str, env: dict | None, names: list[str], kind: str):
 
 
 def _one_verified(stream, name: str, kind: str) -> bytes | None:
-    head = stream.readline().split()
-    if len(head) != 3 or head[0].decode() != name or head[1].decode() != kind:
-        raise ResetError(f"the base {kind} {name} is missing; refusing the base")
-    size, kept = int(head[2]), []
-    chunks = _read(stream, size)
-    if kind != "blob" and size > _MAX_TREE:
+    size = _batch_size(stream.readline(), name, kind)
+    if kind == "blob":
+        data, chunks = None, _read(stream, size)
+    elif size > _MAX_TREE:
         raise ResetError(f"the base {kind} {name} is too large to check; refusing the base")
-    if kind != "blob":
-        kept = list(chunks)
-        chunks = kept
-    if _hashed(head[1], size, chunks, name) != name:
+    else:
+        data = b"".join(_read(stream, size))
+        chunks = [data]
+    if _hashed(kind.encode(), size, chunks, name) != name:
         raise ResetError(f"the base {kind} {name} does not hash to its name; refusing the base")
     stream.read(1)
-    return b"".join(kept) if kind != "blob" else None
+    return data
+
+
+def _batch_size(header: bytes, name: str, kind: str) -> int:
+    """The size `git cat-file --batch` gives for `name`, which must be a `kind`."""
+    head = header.decode(errors="replace").split()
+    if head[:2] != [name, kind] or len(head) != 3:
+        raise ResetError(f"the base {kind} {name} is missing; refusing the base")
+    return int(head[2])
 
 
 def _refuse_changed_files(wt: str, files: dict[bytes, tuple[bytes, str]]) -> None:
@@ -850,13 +863,24 @@ def _refuse_changed_files(wt: str, files: dict[bytes, tuple[bytes, str]]) -> Non
 
 def _matches(full: bytes, mode: bytes, name: str) -> bool:
     st = os.lstat(full)
-    if mode == b"40000":
-        return stat.S_ISDIR(st.st_mode)
-    if mode == b"160000":
-        return stat.S_ISDIR(st.st_mode) and not os.listdir(full)
-    if mode == b"120000":
-        target = os.readlink(full)
-        return stat.S_ISLNK(st.st_mode) and _hashed(b"blob", len(target), [target], name) == name
+    check = {b"40000": _is_folder, b"160000": _is_empty_folder, b"120000": _is_link}.get(mode, _is_file)
+    return check(full, st, mode, name)
+
+
+def _is_folder(full: bytes, st: os.stat_result, mode: bytes, name: str) -> bool:
+    return stat.S_ISDIR(st.st_mode)
+
+
+def _is_empty_folder(full: bytes, st: os.stat_result, mode: bytes, name: str) -> bool:
+    return stat.S_ISDIR(st.st_mode) and not os.listdir(full)
+
+
+def _is_link(full: bytes, st: os.stat_result, mode: bytes, name: str) -> bool:
+    target = os.readlink(full) if stat.S_ISLNK(st.st_mode) else b""
+    return stat.S_ISLNK(st.st_mode) and _hashed(b"blob", len(target), [target], name) == name
+
+
+def _is_file(full: bytes, st: os.stat_result, mode: bytes, name: str) -> bool:
     if not stat.S_ISREG(st.st_mode) or bool(st.st_mode & 0o100) != (mode == b"100755"):
         return False
     with open(full, "rb") as f:
