@@ -75,14 +75,20 @@ def test_the_runner_tab_gets_the_wrapper_and_no_app_credential_in_herdr_s_argv(t
     exam_runner.launch(cfg, "targets.yaml")
     [create] = [c for c in calls if c[:2] == ["tab", "create"]]
     env = [create[i + 1] for i, a in enumerate(create) if a == "--env"]
-    assert env == [f"{k}={v}" for k, v in triage._launch_env().items()] + [
-        "AGENT_OPS_COMMAND_WRAPPER=/infra/with-claude-token.sh"]
+    assert env == [f"{k}={v}" for k, v in triage._launch_env().items()]
+    assert "AGENT_OPS_COMMAND_WRAPPER=/infra/with-claude-token.sh" in env
     assert not any("GITHUB_APP" in a or "PRIVATE KEY" in a for call in calls for a in call)
 
 
-def test_the_runner_mints_its_app_token_from_the_secret_cache_in_its_tab(tmp_path, monkeypatch):
+@pytest.mark.parametrize("flag, module, entry", [
+    ("--exam-run", "exam_runner", "run"),
+    ("--triage-run", "triage", "guarded_sweep"),   # #369: triage read the App from env
+])
+def test_the_runner_mints_its_app_token_from_the_secret_cache_in_its_tab(
+        tmp_path, monkeypatch, flag, module, entry):
     """The tab's env has no App field (the pane inherits the herdr server's, and none is
-    forwarded): `--exam-run` decrypts the id and key from the cache files the units load."""
+    forwarded): a runner decrypts the id and key from the cache files the units load."""
+    import importlib
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     import dispatcher.main as main
@@ -106,9 +112,10 @@ def test_the_runner_mints_its_app_token_from_the_secret_cache_in_its_tab(tmp_pat
     monkeypatch.setattr(github_app, "_http", FakeGitHub())
     cfg = make_config(tmp_path)
     monkeypatch.setattr(main, "_load", lambda path: (cfg, cfg))
-    monkeypatch.setattr(main.sys, "argv", ["agent-ops-dispatcher", "--config", "t.yaml", "--exam-run"])
+    monkeypatch.setattr(main.sys, "argv", ["agent-ops-dispatcher", "--config", "t.yaml", flag])
     ran = []
-    monkeypatch.setattr(exam_runner, "run", lambda cfg_, deps: ran.append(deps))
+    monkeypatch.setattr(importlib.import_module(f"dispatcher.{module}"), entry,
+                        lambda cfg_, deps: ran.append(deps))
     main.main()
     [deps] = ran
     inst = deps.app.installation("jesdi/analytics")

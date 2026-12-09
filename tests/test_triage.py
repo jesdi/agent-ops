@@ -830,3 +830,10 @@ def test_run_session_without_an_app_fails_and_spawns_nothing(tmp_path):
 def _app():
     from tests.test_host_installation_tokens_acceptance import FakeApp
     return FakeApp(reached=("o/a",))
+
+
+def test_the_triage_tab_gets_the_command_wrapper(monkeypatch):
+    """#341: the pane inherits the herdr server's env, which has no wrapper; without it the
+    sweep's podman sessions would authenticate from claude-home as a second refresher."""
+    monkeypatch.setenv("AGENT_OPS_COMMAND_WRAPPER", "/infra/with-claude-token.sh")
+    assert triage._launch_env()["AGENT_OPS_COMMAND_WRAPPER"] == "/infra/with-claude-token.sh"
