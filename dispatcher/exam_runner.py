@@ -18,10 +18,6 @@ TAB = "exam-runner"
 RUN_LOCK = "exam-runner.lock"
 PERMISSIONS = {"statuses": "write", "pull_requests": "read", "contents": "read",
                "metadata": "read"}
-# On top of triage's: the wrapper its podman sessions start through. A herdr pane inherits
-# the herdr server's env, not the pass's. Never a secret: herdr gets `env` in its argv, so
-# the runner decrypts the App itself (main's --exam-run, github_app.cached).
-LAUNCH_ENV_VARS = ("AGENT_OPS_COMMAND_WRAPPER",)
 SCRIPT = Path(__file__).resolve().parent.parent / ".my-skills" / "pr-exam" / "pr_exam.py"
 PROMPT = ("Follow the pr-exam skill at {skill}/SKILL.md. Read the generation request at "
           "{request}; write the exam it asks for to the `out` path it names, then run "
@@ -170,17 +166,12 @@ def tick(cfg, deps, usages, work) -> None:
          notify=deps.notifier.send, now=deps.clock, usages=usages)
 
 
-def _launch_env() -> dict[str, str]:
-    """The runner tab's env: triage's, plus LAUNCH_ENV_VARS that are set."""
-    return {**triage._launch_env(), **runners.forwarded(LAUNCH_ENV_VARS)}
-
-
 def launch(cfg, config_path: str) -> None:
     """Once per pass: start the runner in its herdr tab when an exam has work. The pass
     never waits on an exam session; the runner outlives the pass's oneshot unit."""
     if not exams.pending(cfg.state_dir) or runners.busy(TAB):
         return
-    failure = runners.launch(TAB, "--exam-run", config_path, _launch_env())
+    failure = runners.launch(TAB, "--exam-run", config_path, triage._launch_env())
     if failure:
         print(f"exam runner launch failed: {failure}", file=sys.stderr)
 

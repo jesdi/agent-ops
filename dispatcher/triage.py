@@ -277,7 +277,8 @@ def guarded_sweep(cfg: Config, deps) -> None:
 
 LAUNCH_ENV_VARS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
                    "AGENT_OPS_STATE_DIR", "GH_PROJECT_TOKEN",
-                   "OP_SERVICE_ACCOUNT_TOKEN")  # the runner mints triage tokens via op
+                   "OP_SERVICE_ACCOUNT_TOKEN",  # the runner mints triage tokens via op
+                   "AGENT_OPS_COMMAND_WRAPPER")  # its podman sessions start through it
 
 
 def _launch_env() -> dict[str, str]:
