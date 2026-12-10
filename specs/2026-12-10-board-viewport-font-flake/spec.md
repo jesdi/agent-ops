@@ -14,10 +14,13 @@ The fix moves where the test waits; no product code changes.
 1. The test keeps the late-font hold: the font response from
    `fonts.gstatic.com` is held until the cards (`ghost-239` in Queued) are
    attached, so every run exercises a font that lands after the board data.
-2. Before reading `headerTop` and `neighbourTop`, the test waits until the
-   usage panel is rendered (the first `progressbar` of the page is visible),
-   releases the font, and awaits `document.fonts.ready`. Nothing that changes
-   layout is still pending when it measures.
+2. Right after the cards are attached, and before any layout check or the
+   reads of `headerTop` and `neighbourTop`, the test waits until the usage
+   panel is rendered (a usage `progressbar`, named `<provider> <window> used`,
+   is visible; the capacity meter's `progressbar` comes first in the header and
+   renders with the board, so it does not count), releases the font, and
+   awaits `document.fonts.ready`. Nothing that changes layout is still pending
+   when it measures.
 3. The final assertions stay exact and unpolled: header `y` equals
    `headerTop`, neighbour `y` equals `neighbourTop`, and `window.scrollY` is 0
    after the Queued body scrolls to its end. No `toPass`, `expect.poll` or
@@ -38,8 +41,8 @@ The fix moves where the test waits; no product code changes.
 - **Given** the long board from `routeLongBoard` (40 ghosts in Queued) at
   the Desktop Chrome viewport of 1280×720, and the IBM Plex Sans response
   from `fonts.gstatic.com` held
-- **When** `ghost-239` is attached, the usage panel's first progressbar is
-  visible, the font is released and `document.fonts.ready` resolves, the
+- **When** `ghost-239` is attached, a usage progressbar (not the capacity
+  meter's) is visible, the font is released and `document.fonts.ready` resolves, the
   test reads the Queued header `y` (`headerTop`) and the first In progress
   card `y` (`neighbourTop`), then scrolls the Queued body to its end
 - **Then** the Queued header `y` still equals `headerTop` exactly (340.8125
@@ -63,7 +66,7 @@ The fix moves where the test waits; no product code changes.
   (the board header is about 20 px tall without the usage panel, about
   140 px with it)
 - **When** the test reaches the point where it reads `headerTop`
-- **Then** it has first waited for the usage panel's progressbar, so
+- **Then** it has first waited for a usage progressbar, so
   `headerTop` is read with the panel in place and the position after the
   scroll equals it
 
