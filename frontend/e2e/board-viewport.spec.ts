@@ -7,6 +7,11 @@ test.beforeEach(async ({ request }) => {
 
 test('desktop board fits the viewport; columns scroll on their own', async ({ page, isMobile }) => {
   test.skip(isMobile, 'the phone layout is one column at a time')
+  // The web font comes from Google and can land after the cards (#279):
+  // hold it until the header has been measured, then let it swap in.
+  let releaseFont = () => {}
+  const fontHeld = new Promise<void>((resolve) => { releaseFont = resolve })
+  await page.route('https://fonts.gstatic.com/**', async (route) => { await fontHeld; await route.continue() })
   await routeLongBoard(page)
   await page.goto('/')
   const body = page.getByTestId('scroll-queued')
@@ -31,6 +36,8 @@ test('desktop board fits the viewport; columns scroll on their own', async ({ pa
   const headerTop = (await header.boundingBox())!.y
   const neighbour = page.getByTestId('column-in-progress').locator('article').first()
   const neighbourTop = (await neighbour.boundingBox())!.y
+  releaseFont()
+  await page.evaluate(async () => { await document.fonts.ready })
   await expect(body.getByTestId('ghost-239')).not.toBeInViewport()
   await body.evaluate((el) => el.scrollTo(0, el.scrollHeight))
   await expect(body.getByTestId('ghost-239')).toBeInViewport()
