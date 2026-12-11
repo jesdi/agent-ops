@@ -8,7 +8,7 @@ from dispatcher.workspace import write_worktree_file
 
 MODEL_FILE = 'runtime-models.json'
 ROLES = ('test-writer', 'implementer', 'reviewer',
-         'fixer', 'final-reviewer', 'conflict', 'pr-writer')
+         'fixer', 'final-reviewer', 'conflict', 'pr-writer', 'arbiter')
 REVIEW_ROLES = ('reviewer', 'final-reviewer')
 
 
@@ -26,6 +26,9 @@ def role_models(primary: Entry, secondary: Entry | None) -> dict[str, list[str]]
     models = {role: [own] for role in ROLES}
     models.update({role: [other] for role in REVIEW_ROLES})
     models['implementer'] = [own, own]
+    # The driver preflights every role, and an unlisted one falls back to the
+    # skill's own ungranted defaults. The arbiter prefers the other provider.
+    models['arbiter'] = list(dict.fromkeys([other, own]))
     return models
 
 
