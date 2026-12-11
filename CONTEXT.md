@@ -107,6 +107,16 @@ A change needed in another project's repository is an issue filed in that
 repository, never a task reaching across projects.
 _Avoid_: target (retired), repo (in prose)
 
+**Board item**:
+A card on a project's board. A visible item is one whose linked issue the
+project token can read: it carries the issue number and the repository's
+`owner/name`. A hidden item belongs to an issue in a private repository and
+carries neither: it joins its issue by title. A board shared by several
+repositories can hold the same number twice, so a visible item is found by
+(repository, number), with the repository compared case-insensitively. It is
+never found by number alone.
+_Avoid_: card (in code identifiers)
+
 **Onboarding**:
 Adding one project to the box, started from the terminal or the console and
 driven by the box alone. Its record holds an ordered list of steps, each
