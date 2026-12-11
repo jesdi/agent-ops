@@ -201,11 +201,12 @@ function TipButton({ holder, q, tipCap, chat, draft, describedBy }: {
   )
 }
 
-/** A question's actions in one row (Tip n / cap while the attempt takes tips, Ask while it chats, then `children`) with its
- *  thread inline under them. A failed tip is retried while the attempt takes tips, a failed message while it chats.
+/** A question's actions in one row (`lead`, Tip n / cap while the attempt takes tips, Ask while it chats, then `children`)
+ *  with its thread inline under them. A failed tip is retried while the attempt takes tips, a failed message while it chats.
  *  `describedBy`, the id of the question's heading, describes each control. */
-export function ExamThread({ q, draft, target, tipCap, chat, describedBy, children }: {
-  q: ExamQuestion; draft: string; target: ChatTarget; tipCap: number; chat: boolean; describedBy: string; children?: ReactNode
+export function ExamThread({ q, draft, target, tipCap, chat, describedBy, lead, children }: {
+  q: ExamQuestion; draft: string; target: ChatTarget; tipCap: number; chat: boolean; describedBy: string; lead?: ReactNode
+  children?: ReactNode
 }) {
   const thread = useChat(target, q.thread)
   const actions = useRef<HTMLDivElement>(null)
@@ -220,6 +221,7 @@ export function ExamThread({ q, draft, target, tipCap, chat, describedBy, childr
   return (
     <div className="space-y-2 has-[>:only-child:empty]:hidden">
       <div ref={actions} className="flex flex-wrap gap-2 rounded empty:hidden">
+        {lead}
         <TipButton holder={actions} q={q} tipCap={tipCap} chat={thread} draft={draft} describedBy={describedBy} />
         {chat && <button type="button" aria-describedby={describedBy} aria-expanded={asking} onClick={() => setAsking((a) => !a)} className={ACTION}>Ask</button>}
         {children}

@@ -39,6 +39,14 @@ class Bypass(BaseModel):
     question: str
 
 
+class Check(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    attempt: int = Field(strict=True)
+    head_sha: str
+    question: str
+    answer: int = Field(strict=True)
+
+
 class Exam(BaseModel):
     """What every exam response says of the exam."""
     repo: str
@@ -63,6 +71,15 @@ class ExamTurn(BaseModel):
     error: str | None
 
 
+class ExamCheck(BaseModel):
+    """A checked choice answer, locked, marked from the attempt's key."""
+    answer: int
+    correct: bool
+    correct_answer: int
+    explanation: str
+    hunk: str
+
+
 class ExamQuestion(BaseModel):
     id: str
     type: Literal["choice", "text"]
@@ -72,6 +89,7 @@ class ExamQuestion(BaseModel):
     tips_left: int | None   # the tips it may still take; None when the attempt takes none
     assisted: bool
     thread: list[ExamTurn]
+    checked: ExamCheck | None = None   # None until a choice answer is checked
 
 
 class AttemptChat(BaseModel):
@@ -104,6 +122,8 @@ class ExamResult(BaseModel):
     passed: bool
     score: int | float
     max: int | float
+    stars: int   # 0 unless passed, else 1 to 3 (dispatcher.exam_stats)
+    xp: int
     questions: list[ExamQuestionResult]
 
 
@@ -113,6 +133,13 @@ class ExamAttempt(AttemptChat):
     result: ExamResult | None
 
 
+class ExamStats(BaseModel):
+    """The operator's streak of right checked answers across exams, the best one, and lifetime XP."""
+    streak: int
+    best: int
+    xp: int
+
+
 class ExamView(Exam):
     detail: str
     attempt: int
@@ -120,6 +147,7 @@ class ExamView(Exam):
     exam: ExamQuestions | None   # the open attempt, while it waits for answers
     bypassed: str | None   # the open attempt's bypassed question
     attempts: list[ExamAttempt]
+    stats: ExamStats
 
 
 class ExamEntry(Exam):
@@ -132,7 +160,7 @@ class ExamsView(BaseModel):
 
 
 STATUS = {state.Refusal.CONFLICT: 409, state.Refusal.BUSY: 409, state.Refusal.UNKNOWN: 422,
-          state.Refusal.INCOMPLETE: 422, state.Refusal.TOO_LONG: 422, state.Refusal.USAGE: 429,
+          state.Refusal.INCOMPLETE: 422, state.Refusal.INVALID: 422, state.Refusal.TOO_LONG: 422, state.Refusal.USAGE: 429,
           state.Refusal.UNAVAILABLE: 503}
 
 
@@ -187,6 +215,11 @@ def router(sources, cfg: Callable[[], Config]) -> APIRouter:
                name: Annotated[str, Path(pattern=rf"^{Slug}$")],
                pr: Annotated[int, Path(ge=1)], op: Operator = Depends(current_operator)):
         sources.submit_exam(f"{owner}/{name}", pr, body.attempt, body.head_sha, body.answers)
+        return view(f"{owner}/{name}", pr)
+
+    @routes.post("/api/exam/{owner}/{name}/{pr}/check", response_model=ExamView, response_model_exclude_unset=True)
+    def check(body: Check, owner: Owner, name: Owner, pr: Pr, op: Operator = Depends(current_operator)):
+        sources.check_exam(f"{owner}/{name}", pr, body.attempt, body.head_sha, body.question, body.answer)
         return view(f"{owner}/{name}", pr)
 
     def set_bypass(body: Bypass, owner: str, name: str, pr: int, on: bool) -> ExamView:

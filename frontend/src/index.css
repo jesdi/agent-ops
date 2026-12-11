@@ -60,6 +60,18 @@
   --color-slot-4-fg: #9f1239;
   --color-slot-5: #65a30d;
   --color-slot-5-fg: #3f6212;
+
+  /* A passed exam's banner and stars come in; reduced motion turns both off below. */
+  --animate-pass-in: pass-in 0.4s ease-out both;
+  --animate-star-in: star-in 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+
+  @keyframes pass-in {
+    from { opacity: 0; transform: translateY(0.25rem); }
+  }
+
+  @keyframes star-in {
+    from { opacity: 0; transform: scale(0.3) rotate(-30deg); }
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -242,8 +254,10 @@
   .exam-page {
     --exam-list: 45dvh;
   }
+  /* Beside the outline there is no bar: the margin keeps a focus ring clear of
+     the bottom edge of the screen. */
   .exam-page * {
-    scroll-margin-bottom: var(--bar, 0px);
+    scroll-margin-bottom: var(--bar, 0.5rem);
   }
   @container (width < 60rem) {
     .exam-page > div {

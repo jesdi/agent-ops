@@ -15,14 +15,14 @@ type Options = { of?: string; thread?: object[]; passed?: boolean }
 const graded = (attempt: number, { of = '', thread = [], passed = false }: Options = {}) => ({
   attempt, general: [], chat: true,
   questions: [kept('q1', `${WHY}${of}`, thread), kept('q2', FULL), kept('q3', 'Which worker wins?')],
-  result: { passed, score: 3, max: 5, questions: [
+  result: { passed, score: 3, max: 5, stars: passed ? 1 : 0, xp: 30, questions: [
     { id: 'q1', concept: `retry-backoff${of}`, points: 0, explanation: `${EXPLANATION}${of}`, feedback: 'It misses the retry.', hunk: '@@ -1 +1 @@\n-call()\n+store()' },
     { id: 'q2', concept: 'duplicate-scan', points: 1 },
     { id: 'q3', concept: 'two-workers', help: 'bypassed', explanation: 'The first one to store it.' },
   ] },
 })
 const view = (state: string, attempt: number, attempts: object[], exam: object | null = null) => ({
-  repo: 'acme/parcel-tracker', pr: 42, state, head_sha: '4f1c2ab'.padEnd(40, '0'), debt: false, detail: '', attempt, bypassed: null, tip_cap: 3, exam, attempts,
+  repo: 'acme/parcel-tracker', pr: 42, state, head_sha: '4f1c2ab'.padEnd(40, '0'), debt: false, detail: '', attempt, bypassed: null, tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 }, exam, attempts,
 })
 const choice = (id: string) => ({ ...kept(id, `What does the importer do after step ${id}?`), type: 'choice', tips_left: 3, options: ['It waits', 'It stops', 'It asks again'] })
 const generating = (...attempts: object[]) => view('generating', attempts.length, attempts)
@@ -205,7 +205,7 @@ test('a fragment left by "To review", a link to one, Back, Forward, a reload and
   await expectClosed(page)
 
   await page.reload()
-  await expect(page.getByText('0 of 3 ready')).toBeVisible()
+  await expect(page.getByText('0 / 3 answered')).toBeVisible()
   await expectClosed(page)
   await page.getByRole('link', { name: 'Question 2', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Question 2', exact: true })).toBeFocused()

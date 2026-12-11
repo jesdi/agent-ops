@@ -23,18 +23,23 @@ const PARTS = { explanation: 'It is stored first, so `retry()` is safe.', feedba
 const attempt = (n: number, passed: boolean | null, chat = true) => ({
   attempt: n, general, chat,
   questions: [1, 2, 3, 4, 5].map((i) => question(`q${i}`, { prompt: `Why does the importer do step ${i}?`, tips_left: null, assisted: i === 3, thread: i === 3 || i === 1 ? questions[1]!.thread : [] })),
-  result: passed === null ? null : { passed, score: 2.5, max: 4, questions: [
+  result: passed === null ? null : { passed, score: 2.5, max: 4, stars: passed ? 1 : 0, xp: 25, questions: [
     { id: 'q1', concept: 'store-before-update', points: 0, help: 'assisted', ...PARTS }, { id: 'q2', concept: LONG, points: 0.5, ...PARTS },
     { id: 'q3', concept: 'duplicate-scan', points: 1, help: 'assisted' }, { id: 'q4', concept: 'retry-backoff', points: 1 },
     { id: 'q5', concept: 'two-workers', help: 'bypassed', ...PARTS },
   ] },
 })
 const view = (state: string, n: number, attempts: object[] = [], more: object = {}) => ({
-  repo: 'acme/parcel-tracker', pr: 42, state, head_sha: SHA, debt: false, detail: '', attempt: n, bypassed: null, tip_cap: 3, exam: null, attempts, ...more,
+  repo: 'acme/parcel-tracker', pr: 42, state, head_sha: SHA, debt: false, detail: '', attempt: n, bypassed: null, tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 }, exam: null, attempts, ...more,
 })
 const exam = (more: object = {}) => ({ version: 1, repo: 'acme/parcel-tracker', pr: 42, head_sha: SHA, chat: true, general, questions, ...more })
 const open = view('open', 1, [], { exam: exam() })
 const followUp = view('open', 2, [attempt(1, false)], { exam: exam() })
+/** The open exam with its choice question checked, and a streak going. */
+const checked = (answer: number) => view('open', 1, [], {
+  stats: { streak: 2, best: 5, xp: 120 },
+  exam: exam({ questions: [{ ...questions[0], tips_left: null, checked: { answer, correct: answer === 1, correct_answer: 1, explanation: PARTS.explanation, hunk: PARTS.hunk } }, questions[1]] }),
+})
 
 const json = (body: object) => (route: Route) => route.fulfill({ json: body })
 const failing = (route: Route) => route.fulfill({ status: 500, json: { detail: 'state unreadable' } })
@@ -85,9 +90,11 @@ const STATES: Record<string, State> = {
   error: { serve: view('error', 1, [], { detail: 'The exam could not be generated.' }), shown: 'The exam could not be generated.' },
   'generating a first exam': { serve: view('generating', 0), shown: GENERATING },
   'generating a follow-up': { serve: view('generating', 1, [attempt(1, false)]), shown: FOLLOW_UP },
-  'open, empty': { serve: open, shown: '0 of 2 ready' },
-  'open, partly answered': { serve: open, act: choose, shown: '1 of 2 ready' },
+  'open, empty': { serve: open, shown: '0 / 2 answered' },
+  'open, partly answered': { serve: open, act: choose, shown: '1 / 2 answered' },
   'open, ready': { serve: open, act: answerAll, shown: 'Every question is ready.' },
+  'open, checked right': { serve: checked(1), shown: 'Correct' },
+  'open, checked wrong': { serve: checked(2), shown: 'Incorrect' },
   'open, bypassed': { serve: { ...open, bypassed: 'q2' }, shown: 'Undo bypass' },
   'open, asking': { serve: open, act: async (page) => {
     await press(page, 'Ask')
@@ -95,7 +102,7 @@ const STATES: Record<string, State> = {
     await page.getByRole('textbox', { name: 'Message about this question' }).fill('Is a scan ever lost?')
     await press(page, 'Send')
   }, shown: 'the chat is busy' },
-  'open, with the question list': { serve: open, act: (page) => page.getByRole('button', { name: '0 of 2 ready', includeHidden: true }).evaluate((el) => (el as HTMLElement).click()), shown: '0 of 2 ready' },
+  'open, with the question list': { serve: open, act: (page) => page.getByRole('button', { name: '0 / 2 answered', includeHidden: true }).evaluate((el) => (el as HTMLElement).click()), shown: '0 / 2 answered' },
   submitting: { serve: open, act: (page) => submit(page, never), shown: 'Submitting…' },
   'failed submission': { serve: open, act: (page) => submit(page, (route) => route.fulfill({ status: 500, json: { detail: 'grader unavailable' } })), shown: 'grader unavailable' },
   'changed exam': { serve: open, act: (page) => submit(page, (route) => route.fulfill({ status: 409, json: {} })), shown: 'The exam has changed; it was reloaded.' },

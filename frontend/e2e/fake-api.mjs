@@ -71,6 +71,7 @@ const LONG_DIFF = '+' + 'leaseCompareHeadShaAgainstBaseShaBeforeMerging'.repeat(
 const replyTo = (body) => (body.message?.includes('long diff') ? LONG_DIFF : REPLIES[body.kind])
 const seedExam = () => ({
   state: 'open', bypassed: null, general: [], attempts: [], turns: 0, hold: false, held: [], waiting: [],
+  stats: { streak: 0, best: 0, xp: 0 },
   questions: [
     { id: 'q1', type: 'choice', prompt: 'Which SHA does the lease compare? Say whether it is the head SHA or the base SHA.', options: ['the head SHA', 'the base SHA'], tips: 0, tips_left: 3, assisted: false, thread: [] },
     { id: 'q2', type: 'text', prompt: 'Why is the base SHA rechecked before merging?', tips: 0, tips_left: 3, assisted: false, thread: [] },
@@ -81,7 +82,7 @@ function examView() {
   const e = state.exam
   return {
     repo: 'jesdi/general-skills', pr: 240, state: e.state, head_sha: SHA, debt: false, detail: '',
-    attempt: 1, bypassed: e.bypassed, attempts: e.attempts, tip_cap: 3,
+    attempt: 1, bypassed: e.bypassed, attempts: e.attempts, tip_cap: 3, stats: e.stats,
     exam: e.state === 'open'
       ? { version: 1, repo: 'jesdi/general-skills', pr: 240, head_sha: SHA, questions: e.questions, general: e.general, chat: true }
       : null,
@@ -108,9 +109,28 @@ function submitExam() {
   e.attempts = [{ attempt: 1, general: e.general, questions: e.questions.map((q) => ({ ...q, tips_left: null })), chat: true, result: null }]
   e.state = 'grading'
   setTimeout(() => {
-    e.attempts[0].result = { passed: bypassed, score: bypassed ? 1 : 1.5, max: bypassed ? 1 : 2, questions }
+    const xp = 10   // one question right either way: a partial or a bypass earns none
+    e.attempts[0].result = { passed: bypassed, score: bypassed ? 1 : 1.5, max: bypassed ? 1 : 2, stars: bypassed ? 3 : 0, xp, questions }
+    e.stats.xp += xp
     e.state = bypassed ? 'passed' : 'generating'
   }, 300)
+}
+
+// q1's key: the base SHA. A check locks the answer, marks it and keeps the streak; it takes no tip from then on.
+const LEASE_KEY = {
+  correct_answer: 1, explanation: 'The lease records the base SHA, so a merge can tell when main moved.',
+  hunk: '@@ -12,2 +12,3 @@ def take_lease(pr):\n     lease = Lease(pr.number)\n+    lease.sha = pr.base_sha\n     return lease',
+}
+function checkExam({ question, answer }) {
+  const e = state.exam
+  const q = e.questions.find((x) => x.id === question)
+  if (!q || q.type !== 'choice') return false
+  const correct = answer === LEASE_KEY.correct_answer
+  q.checked = { answer, correct, ...LEASE_KEY }
+  q.tips_left = null
+  e.stats.streak = correct ? e.stats.streak + 1 : 0
+  e.stats.best = Math.max(e.stats.best, e.stats.streak)
+  return true
 }
 
 function examTurn(body) {
@@ -453,6 +473,7 @@ const server = createServer(async (req, res) => {
         state.exam.bypassed = req.method === 'POST' ? b.question : null
         return json(200, examView())
       }
+      if (sub === '/check') return checkExam(b) ? json(200, examView()) : json(422, { detail: 'only a choice can be checked' })
       if (sub === '/answers') { submitExam(); return json(200, examView()) }
       json(404, { detail: 'not found' })
     })
