@@ -217,7 +217,7 @@ function Summary({ attempt, result, questions }: { attempt: number; result: Exam
         <h2 className="text-2xl font-semibold">{verdictOf(result)}</h2>
         <p>{[`Attempt ${attempt}`, scoreOf(result), ...note].join(' · ')}</p>
       </div>
-      {!result.passed && <p className="text-sm">To pass, you need at least 80% and every <em>why</em> question right.</p>}
+      {!result.passed && <p className="text-sm">To pass, you need at least 60% of the points.</p>}
       <ToReview questions={questions.filter(isToReview)} />
     </div>
   )

@@ -35,7 +35,7 @@ const list = (title: string) => screen.queryByRole('heading', { name: title })?.
 const under = (title: string, role: 'link' | 'heading') =>
   within(list(title)!).getAllByRole(role).map((el) => el.textContent).filter((text) => text !== title)
 const targetOf = (link: HTMLElement) => document.getElementById(link.getAttribute('href')!.slice(1))
-const RULE = 'To pass, you need at least 80% and every why question right.'
+const RULE = 'To pass, you need at least 60% of the points.'
 const POSTED = 'The exam status is posted as success.'
 const before = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 /** The text of an element, without its hidden labels, each run of spaces as one. */
@@ -47,12 +47,11 @@ function textOf(of: Element) {
 const expectNothingMadeUp = () => expect(document.body.textContent).not.toMatch(/NaN|undefined|null|\[object/)
 
 describe('the summary of a graded attempt', () => {
-  it('of a fail with 80% says why, and lists only the question to review', async () => {
+  it('of a fail says why, and lists only the question to review', async () => {
     await openPage(graded({ passed: false, score: 4, questions: results({ q2: { points: 0, ...why('q2') } }) }))
     const verdict = screen.getByRole('heading', { name: 'Failed', level: 2 })
     const line = screen.getByText('Attempt 1 · Score 4 / 5')
     const rule = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === RULE)
-    expect(rule.querySelector('em')).toHaveTextContent(/^why$/)
     const review = list('To review')!
     const order = [verdict, line, rule, review, heading(2), screen.getByRole('heading', { name: 'Full marks' }), heading(1)]
     order.slice(1).forEach((el, i) => expect(before(order[i]!, el)).toBe(true))
