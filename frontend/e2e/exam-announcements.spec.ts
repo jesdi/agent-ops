@@ -10,13 +10,13 @@ const questions = [
   question('q2', { prompt: 'Why is the parcel stored first?' }),
 ]
 const view = (state: string, attempt: number, attempts: object[] = [], more: object = {}) => ({
-  repo: 'acme/parcel-tracker', pr: 42, state, head_sha: '4f1c2ab'.padEnd(40, '0'), debt: false, detail: '', attempt, bypassed: null, tip_cap: 3, exam: null, attempts, ...more,
+  repo: 'acme/parcel-tracker', pr: 42, state, head_sha: '4f1c2ab'.padEnd(40, '0'), debt: false, detail: '', attempt, bypassed: null, tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 }, exam: null, attempts, ...more,
 })
 const exam = { version: 1, repo: 'acme/parcel-tracker', pr: 42, head_sha: '4f1c2ab'.padEnd(40, '0'), chat: true, general: [], questions }
 const open = (attempt: number, attempts: object[] = [], more: object = {}) => view('open', attempt, attempts, { exam, ...more })
 const submitted = (attempt: number, passed: boolean | null) => ({
   attempt, general: [], chat: true, questions: questions.map((q) => ({ ...q, tips_left: null })),
-  result: passed === null ? null : { passed, score: 1, max: 2, questions: [] },
+  result: passed === null ? null : { passed, score: 1, max: 2, stars: passed ? 1 : 0, xp: 10, questions: [] },
 })
 
 /** Records each text that is added to a live region that was already on the page, each alert as it is added with its text

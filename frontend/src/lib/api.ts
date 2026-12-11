@@ -51,6 +51,8 @@ export type TurnBody = components['schemas']['QuestionTurn'] | components['schem
 export type TurnEnd = { status: 'done' } | { status: 'failed'; error: string }
 export type ExamAttempt = components['schemas']['ExamAttempt']
 export type ExamResult = components['schemas']['ExamResult']
+export type ExamCheck = components['schemas']['ExamCheck']
+export type ExamStats = components['schemas']['ExamStats']
 export type ExamsView = components['schemas']['ExamsView']
 export type ServicesView = components['schemas']['ServicesView']
 export type ServiceJob = components['schemas']['Job']
@@ -181,6 +183,8 @@ export const api = {
     post<{ id: string }>(`${examPath(owner, name, pr)}/turns`, body),
   followTurn: (owner: string, name: string, pr: string, id: string, onDelta: (text: string) => void) =>
     followTurn(`${examPath(owner, name, pr)}/turns/${encodeURIComponent(id)}/stream`, onDelta),
+  checkExam: (owner: string, name: string, pr: string, body: { attempt: number; head_sha: string; question: string; answer: number }) =>
+    post<ExamView>(`${examPath(owner, name, pr)}/check`, body),
   bypassExam: (owner: string, name: string, pr: string, on: boolean, body: { attempt: number; head_sha: string; question: string }) =>
     request<ExamView>(`${examPath(owner, name, pr)}/bypass`, { method: on ? 'POST' : 'DELETE', body: JSON.stringify(body) }),
   onboardings: () => request<OnboardingsView>('/onboarding'),

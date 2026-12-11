@@ -102,6 +102,11 @@ def _assists(turn: Turn) -> bool:
     return turn["status"] == "done" and turn["question"] is not None and not turn["after_submit"]
 
 
+def tipped(all_turns: list[Turn]) -> bool:
+    """Whether the attempt took a tip: a finished one, while it was open."""
+    return any(t["kind"] == "tip" and t["status"] == "done" and not t["after_submit"] for t in all_turns)
+
+
 def assisted(all_turns: list[Turn]) -> list[str]:
     return sorted({t["question"] for t in all_turns if _assists(t)})
 

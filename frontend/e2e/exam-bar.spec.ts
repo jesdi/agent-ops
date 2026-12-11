@@ -18,7 +18,7 @@ const question = (n: number) => ({
 const general = [turn('g1', 'general', `It depends:\n\n\`\`\`ts\n${LONG_LINE}\n\`\`\`\n\nThe courier decides.`)]
 const open = (count: number, more: object = {}) => ({
   repo: 'acme/parcel-tracker', pr: 42, state: 'open', head_sha: SHA, debt: false, detail: 'attempt 1', attempt: 1, bypassed: null,
-  attempts: [], tip_cap: 3,
+  attempts: [], tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 },
   exam: { version: 1, repo: 'acme/parcel-tracker', pr: 42, head_sha: SHA, chat: true, general, questions: Array.from({ length: count }, (_, i) => question(i + 1)) },
   ...more,
 })
@@ -40,7 +40,7 @@ const chat = (page: Page) => page.getByRole('button', { name: 'Chat', exact: tru
 const drawer = (page: Page) => page.getByRole('complementary', { name: 'General chat' })
 const close = (page: Page) => drawer(page).getByRole('button', { name: 'Close', exact: true })
 const message = (page: Page) => drawer(page).getByRole('textbox')
-const progress = (page: Page) => page.getByRole('button', { name: /^\d of \d ready$/ })
+const progress = (page: Page) => page.getByRole('button', { name: /^\d \/ \d answered$/ })
 const links = (page: Page) => page.getByRole('navigation', { name: 'Questions' }).getByRole('link')
 const heading = (page: Page, n: number) => page.getByRole('heading', { name: `Question ${n}`, exact: true })
 /** The bar or the outline: one element, which holds the Chat button. */

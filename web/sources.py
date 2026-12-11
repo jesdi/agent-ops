@@ -175,6 +175,9 @@ class Sources:
         exams.submit(self.state_dir, repo, pr, attempt, head_sha, answers)
         self._kick_dispatcher()
 
+    def check_exam(self, repo: str, pr: int, attempt: int, head_sha: str, question: str, answer: int) -> None:
+        exams.check(self.state_dir, repo, pr, attempt, head_sha, question, answer)
+
     def bypass_exam(self, repo: str, pr: int, attempt: int, head_sha: str, question: str, on: bool) -> None:
         exams.bypass(self.state_dir, repo, pr, attempt, head_sha, question, on)
 

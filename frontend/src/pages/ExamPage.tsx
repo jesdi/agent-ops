@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefCallback } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefCallback, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useParams } from 'react-router'
-import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamView } from '../lib/api'
+import { api, isStatus, type ExamAttempt, type ExamQuestion, type ExamResult, type ExamState, type ExamStats, type ExamView } from '../lib/api'
 import { queryKeys } from '../hooks/queryKeys'
 import { useExam } from '../hooks/useResources'
 import {
@@ -13,8 +13,12 @@ import { chip } from '../lib/tone'
 import { ACTION, BusyButton, DISABLED, ExamThread, focusOnce, GeneralChat, QuoteContext, type ChatTarget, type GeneralThread, type Quote } from '../components/ExamThread'
 import { Chevron } from '../components/Chevron'
 import { Diff, ExamText } from '../components/ExamText'
+import { LockedOptions, MARKS, Stars, Titled, Verdict } from '../components/ExamFeedback'
 
 type Bypassing = { bypassed: string | null; toggle: (question: string) => void }
+
+/** Checking a choice answer: it locks it, and the exam comes back with its verdict. */
+type Checking = { check: (question: string, answer: number) => void; pending: boolean }
 
 type ExamResultQuestion = ExamResult['questions'][number]
 
@@ -43,13 +47,6 @@ const promptId = (heading: string) => `${heading}-prompt`
 /** A submitted question's name; only screen readers get its attempt, as several can be on the page. */
 function KeptName({ n, attempt }: { n: number; attempt: number }) {
   return <>Question {n}{' '}<span className="sr-only">of attempt {attempt}</span></>
-}
-
-/** How a question's points look: full, partial or no marks. */
-const MARKS = {
-  full: { look: 'bg-mark-full-bg text-mark-full-fg', icon: <path d="M3 8.5l3.5 3.5L13 4.5" /> },
-  partial: { look: 'bg-mark-partial-bg text-mark-partial-fg', icon: <><circle cx="8" cy="8" r="6" /><path d="M8 2a6 6 0 0 0 0 12z" fill="currentColor" /></> },
-  none: { look: 'bg-mark-none-bg text-mark-none-fg', icon: <path d="M3 3l10 10M13 3L3 13" /> },
 }
 
 const markOf = (points: number) => (points >= 1 ? MARKS.full : points > 0 ? MARKS.partial : MARKS.none)
@@ -105,23 +102,43 @@ function QuestionCard({ ref, q, n, attempt, help, r, kept = false, children }: {
   )
 }
 
-/** An open question: its answer, its actions (Tip, Ask, Bypass) in one row, and its thread. */
-function Question({ q, n, value, onChange, bypassing, chat, tipCap, chats }: {
+/** An open question: its answer, its verdict once checked, its actions (Check, Tip, Ask, Bypass) in one row, and its
+ *  thread. A checked question's answer is locked: it takes no tip and no bypass. */
+function Question({ q, n, value, onChange, bypassing, checking, chat, tipCap, chats }: {
   q: ExamQuestion; n: number; value: number | string | undefined; onChange: (v: number | string) => void; bypassing: Bypassing
-  chat: ChatTarget; tipCap: number; chats: boolean
+  checking: Checking; chat: ChatTarget; tipCap: number; chats: boolean
 }) {
   const heading = headingId(chat.attempt, n)
   const bypassed = bypassing.bypassed === q.id
   const draft = typeof value === 'string' ? value : ''
+  const verdict = useRef<HTMLDivElement>(null)
   return (
     <QuestionCard q={q} n={n} attempt={chat.attempt} help={bypassed ? 'bypassed' : openHelp(q)}>
       <Answer q={q} heading={heading} value={value} draft={draft} onChange={onChange} />
-      <ExamThread q={q} draft={draft} target={chat} tipCap={tipCap} chat={chats} describedBy={heading}>
-        <BypassButton bypassed={bypassed} describedBy={heading} onToggle={() => bypassing.toggle(q.id)} />
+      <Verdict ref={verdict} checked={q.checked} heading={heading} />
+      <ExamThread q={q} draft={draft} target={chat} tipCap={tipCap} chat={chats} describedBy={heading}
+        lead={!bypassed && <CheckButton q={q} value={value} checking={checking} holder={verdict} heading={heading} />}>
+        {!q.checked && <BypassButton bypassed={bypassed} describedBy={heading} onToggle={() => bypassing.toggle(q.id)} />}
       </ExamThread>
     </QuestionCard>
   )
 }
+
+/** Check, for a choice question not checked yet: once an option is picked, it locks it and asks for the verdict. */
+function CheckButton({ q, value, checking, holder, heading }: {
+  q: ExamQuestion; value: number | string | undefined; checking: Checking; holder: RefObject<HTMLElement | null>; heading: string
+}) {
+  if (q.type !== 'choice' || q.checked) return null
+  return (
+    <BusyButton holder={holder} type="button" aria-describedby={heading} disabled={typeof value !== 'number' || checking.pending}
+      onClick={() => checking.check(q.id, value as number)} className={`${PRIMARY} ${DISABLED}`}>
+      Check
+    </BusyButton>
+  )
+}
+
+/** The page's main buttons: Check, and Submit. */
+const PRIMARY = 'min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised'
 
 /** The help an unsubmitted question has had so far. */
 const openHelp = (q: ExamQuestion): Help => (q.assisted ? 'assisted' : null)
@@ -135,6 +152,7 @@ function Answer({ q, heading, value, draft, onChange }: {
         className="block w-full rounded border border-ink-muted bg-transparent p-2" />
     )
   }
+  if (q.checked) return <LockedOptions q={q} checked={q.checked} heading={heading} labelledBy={promptId(heading)} />
   return (
     <div role="radiogroup" aria-labelledby={promptId(heading)} aria-describedby={heading} className="space-y-2">
       {(q.options ?? []).map((option, i) => (
@@ -152,16 +170,6 @@ function BypassButton({ bypassed, describedBy, onToggle }: { bypassed: boolean; 
     <button type="button" aria-describedby={describedBy} onClick={onToggle} className={ACTION}>
       {bypassed ? 'Undo bypass' : 'Bypass'}
     </button>
-  )
-}
-
-/** One text of a result, under its title. */
-function Titled({ title, text, heading, className = '' }: { title: string; text: string; heading: string; className?: string }) {
-  return (
-    <div className={`space-y-1 ${className}`}>
-      <p className="text-xs font-semibold text-ink-muted">{title}</p>
-      <ExamText text={text} describedBy={heading} />
-    </div>
   )
 }
 
@@ -207,15 +215,18 @@ function ToReview({ questions }: { questions: Kept[] }) {
   )
 }
 
-/** The start of a graded attempt: the served verdict, the score, the bypassed questions left out of it, and what to review. */
+/** The start of a graded attempt: the served verdict, its stars and XP, the score, the bypassed questions left out of it, and
+ *  what to review. A pass is a banner in the colours of full marks. */
 function Summary({ attempt, result, questions }: { attempt: number; result: ExamResult; questions: Kept[] }) {
   const bypassed = result.questions.filter((m) => m.help === 'bypassed').map((m) => m.concept)
   const note = bypassed.length ? [`bypassed: ${bypassed.join(', ')}`] : []
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 wrap-anywhere">
+      <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 wrap-anywhere ${result.passed ? 'animate-pass-in rounded-lg bg-mark-full-bg px-4 py-3 text-mark-full-fg' : ''}`}>
         <h2 className="text-2xl font-semibold">{verdictOf(result)}</h2>
-        <p>{[`Attempt ${attempt}`, scoreOf(result), ...note].join(' · ')}</p>
+        <Stars stars={result.stars} passed={result.passed} />
+        <p className="font-semibold">+{result.xp} XP</p>
+        <p className="basis-full">{[`Attempt ${attempt}`, scoreOf(result), ...note].join(' · ')}</p>
       </div>
       {!result.passed && <p className="text-sm">To pass, you need at least 80% and every <em>why</em> question right.</p>}
       <ToReview questions={questions.filter(isToReview)} />
@@ -384,11 +395,13 @@ function Attempts({ data }: { data: ExamView }) {
 /** The open exam: only an open state is served with one, so `data.exam` alone says whether there is one. */
 type OpenExam = NonNullable<ExamView['exam']>
 
-type QuestionStatus = 'Answered' | 'Not answered' | 'Bypassed'
+type QuestionStatus = 'Answered' | 'Not answered' | 'Bypassed' | 'Correct' | 'Incorrect'
 
-/** A question's status; it is ready unless it is not answered. An answer to the bypassed question is kept, but not used. */
+/** A question's status; it is ready unless it is not answered. An answer to the bypassed question is kept, but not used. A
+ *  checked one is correct or not. */
 function statusOf(q: ExamQuestion, answers: Answers, bypassed: string | null): QuestionStatus {
   if (q.id === bypassed) return 'Bypassed'
+  if (q.checked) return q.checked.correct ? 'Correct' : 'Incorrect'
   return isAnswer(answerTo(answers, q.id)) ? 'Answered' : 'Not answered'
 }
 
@@ -418,6 +431,18 @@ const SEGMENT: Record<QuestionStatus, string> = {
   Answered: 'border-ink bg-ink',
   Bypassed: 'border-ink bg-[repeating-linear-gradient(-45deg,var(--color-ink)_0_2px,transparent_2px_4px)]',
   'Not answered': 'border-ink-muted',
+  Correct: 'border-mark-full-fg bg-mark-full-fg',
+  Incorrect: 'border-mark-none-fg bg-mark-none-fg',
+}
+
+/** A checked question's status in the outline is in the colour of its mark. */
+const STATUS_TEXT: Partial<Record<QuestionStatus, string>> = { Correct: 'text-mark-full-fg', Incorrect: 'text-mark-none-fg' }
+
+/** How many questions are answered (a bypassed one is not), and once any is checked, how many of those were right. */
+function answeredOf(progress: Progress[]) {
+  const answered = `${progress.filter(({ status }) => status === 'Answered' || status === 'Correct' || status === 'Incorrect').length} / ${progress.length} answered`
+  if (!progress.some(({ status }) => status === 'Correct' || status === 'Incorrect')) return answered
+  return `${answered} · ${progress.filter(({ status }) => status === 'Correct').length} correct`
 }
 
 /** The open exam's progress and a link to each question. In the bar, the links are behind the progress, and above it: the
@@ -428,7 +453,7 @@ function Outline({ progress }: { progress: Progress[] }) {
     <nav aria-label="Questions" data-listed={listed}
       className="min-w-0 @max-[60rem]:col-[1/3] @max-[60rem]:row-[1/3] @max-[60rem]:grid @max-[60rem]:grid-cols-subgrid @max-[60rem]:grid-rows-subgrid @min-[60rem]:-m-1 @min-[60rem]:space-y-4 @min-[60rem]:overflow-y-auto @min-[60rem]:p-1">
       <div className="relative flex flex-col gap-1 @max-[60rem]:row-start-2 @max-[60rem]:rounded @max-[60rem]:border @max-[60rem]:border-ink-muted @max-[60rem]:px-3 @max-[60rem]:py-1.5 @max-[60rem]:select-none @min-[60rem]:gap-4">
-        <p id="progress" className="text-sm font-semibold">{progress.filter(isReady).length} of {progress.length} ready</p>
+        <p id="progress" className="text-sm font-semibold">{answeredOf(progress)}</p>
         <div aria-hidden="true" className="flex gap-0.75">
           {progress.map(({ n, status }) => <span key={n} className={`h-1.5 flex-1 rounded-xs border ${SEGMENT[status]}`} />)}
         </div>
@@ -442,7 +467,7 @@ function Outline({ progress }: { progress: Progress[] }) {
         {progress.map(({ n, href, status }) => (
           <li key={n}>
             <a href={href} className="flex min-h-9 items-center justify-between gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-surface-raised @max-[60rem]:min-h-11 @max-[60rem]:hover:bg-surface">
-              <span>Question {n}</span>{' '}<span className="text-ink-muted">{status}</span>
+              <span>Question {n}</span>{' '}<span className={STATUS_TEXT[status] ?? 'text-ink-muted'}>{status}</span>
             </a>
           </li>
         ))}
@@ -547,9 +572,9 @@ function useUnsent(data: ExamView | undefined, readAt: number): Unsent {
   }
 }
 
-function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pending, bypassing, focusable }: {
+function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pending, bypassing, checking, focusable }: {
   data: ExamView; exam: OpenExam; unsent: Unsent; onSubmit: (a: Answers) => void; pending: boolean; bypassing: Bypassing
-  focusable: RefCallback<HTMLElement>
+  checking: Checking; focusable: RefCallback<HTMLElement>
 }) {
   const end = useRef<HTMLDivElement>(null)
   const chat = chatTarget(data, data.attempt)
@@ -559,21 +584,23 @@ function AttemptForm({ data, exam, unsent: { answers, onAnswer }, onSubmit, pend
     <form onSubmit={(e) => { e.preventDefault(); if (ready) onSubmit(Object.fromEntries(Object.entries(answers).filter(([id]) => id !== data.bypassed))) }} className="space-y-4">
       <ol className="space-y-5">
         {exam.questions.map((q, i) => (
-          <Question key={q.id} q={q} n={i + 1} bypassing={bypassing} chat={chat} tipCap={data.tip_cap} chats={exam.chat}
+          <Question key={q.id} q={q} n={i + 1} bypassing={bypassing} checking={checking} chat={chat} tipCap={data.tip_cap} chats={exam.chat}
             value={answerTo(answers, q.id)} onChange={(v) => onAnswer(q.id, v)} />
         ))}
       </ol>
       <div ref={focusable}>
         <div ref={end} className="space-y-4 border-t pt-5">
           <Missing progress={progress} />
-          <BusyButton holder={end} type="submit" disabled={!ready} className={`min-h-11 rounded border border-ink bg-ink px-3 py-1.5 text-sm text-surface-raised ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</BusyButton>
+          <BusyButton holder={end} type="submit" disabled={!ready} className={`${PRIMARY} ${DISABLED}`}>{pending ? 'Submitting…' : 'Submit answers'}</BusyButton>
         </div>
       </div>
     </form>
   )
 }
 
-type Answering = { changed: boolean; error: string | null; pending: boolean; submit: (a: Answers) => void; bypassing: Bypassing }
+type Answering = {
+  changed: boolean; error: string | null; pending: boolean; submit: (a: Answers) => void; bypassing: Bypassing; checking: Checking
+}
 
 /** Shows the exam as the 202 for `sent` returns it, only while `sent` is the open exam. Once the last read has moved on from
  *  it, the 202 can be the older view, so the exam is read again instead, and `onTaken` is told. A read that started before
@@ -612,12 +639,21 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
       }
     },
   })
+  /** A change to the open attempt, answered with the exam as it now reads. */
+  const changeOptions = {
+    onMutate: () => setChanged(false),
+    onSuccess: (r: ExamView) => queryClient.setQueryData<ExamView>(key, r),
+    onError: () => { setChanged(true); void queryClient.invalidateQueries({ queryKey: key }) },   // refused: the exam moved on, so reload it
+  }
   const bypass = useMutation({
     mutationFn: ({ on, question }: { on: boolean; question: string }) =>
       api.bypassExam(owner, name, pr, on, { attempt: data!.attempt, head_sha: data!.head_sha!, question }),
-    onMutate: () => setChanged(false),
-    onSuccess: (r) => queryClient.setQueryData<ExamView>(key, r),
-    onError: () => { setChanged(true); void queryClient.invalidateQueries({ queryKey: key }) },   // refused: the exam moved on, so reload it
+    ...changeOptions,
+  })
+  const check = useMutation({
+    mutationFn: ({ question, answer }: { question: string; answer: number }) =>
+      api.checkExam(owner, name, pr, { attempt: data!.attempt, head_sha: data!.head_sha!, question, answer }),
+    ...changeOptions,
   })
   const error = submit.isError && !changed ? submit.error.message : null
   const toggle = (question: string) => {
@@ -631,6 +667,7 @@ function useAnswerExam(owner: string, name: string, pr: string, data: ExamView |
       submit.mutate({ exam: examIdentity(data!, data!.exam!), answers })
     },
     bypassing: { bypassed: data?.bypassed ?? null, toggle },
+    checking: { check: (question, answer) => check.mutate({ question, answer }), pending: check.isPending },
   }
 }
 
@@ -658,7 +695,7 @@ function StateView({ data, answer, unsent, focusable }: ViewProps) {
       {REVIEWED.includes(data.state) && <Attempts data={data} />}
       {exam && (
         <AttemptForm key={identityKey(examIdentity(data, exam))} data={data} exam={exam} unsent={unsent}
-          pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} focusable={focusable} />
+          pending={answer.pending} onSubmit={answer.submit} bypassing={answer.bypassing} checking={answer.checking} focusable={focusable} />
       )}
     </>
   )
@@ -670,11 +707,18 @@ function ExamLine({ debt, attempt, head_sha }: ExamView) {
   return parts.length > 0 && <p className="text-sm text-ink-muted">{parts.join(' · ')}</p>
 }
 
+/** The operator's streak of right checked answers across exams, the best one, and lifetime XP; nothing before the first. */
+function StatsLine({ streak, best, xp }: ExamStats) {
+  if (!best && !xp) return null
+  return <p className="text-sm text-ink-muted">Streak {streak} · Best {best} · {xp} XP</p>
+}
+
 function Title({ data }: { data: ExamView }) {
   return (
     <div className="space-y-1 @min-[60rem]:col-span-2">
       <h1 className="text-xl font-semibold wrap-anywhere">Exam for {data.repo} #{data.pr}</h1>
       <ExamLine {...data} />
+      <StatsLine {...data.stats} />
     </div>
   )
 }

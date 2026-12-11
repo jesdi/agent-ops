@@ -141,6 +141,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exam/{owner}/{name}/{pr}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check */
+        post: operations["check_api_exam__owner___name___pr__check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exam/{owner}/{name}/{pr}/turns": {
         parameters: {
             query?: never;
@@ -990,6 +1007,17 @@ export interface components {
             /** Url */
             url?: string | null;
         };
+        /** Check */
+        Check: {
+            /** Answer */
+            answer: number;
+            /** Attempt */
+            attempt: number;
+            /** Head Sha */
+            head_sha: string;
+            /** Question */
+            question: string;
+        };
         /** Column */
         Column: {
             /** Cards */
@@ -1090,6 +1118,22 @@ export interface components {
             questions: components["schemas"]["ExamQuestion"][];
             result: components["schemas"]["ExamResult"] | null;
         };
+        /**
+         * ExamCheck
+         * @description A checked choice answer, locked, marked from the attempt's key.
+         */
+        ExamCheck: {
+            /** Answer */
+            answer: number;
+            /** Correct */
+            correct: boolean;
+            /** Correct Answer */
+            correct_answer: number;
+            /** Explanation */
+            explanation: string;
+            /** Hunk */
+            hunk: string;
+        };
         /** ExamEntry */
         ExamEntry: {
             /** Debt */
@@ -1110,6 +1154,7 @@ export interface components {
         ExamQuestion: {
             /** Assisted */
             assisted: boolean;
+            checked?: components["schemas"]["ExamCheck"] | null;
             /** Id */
             id: string;
             /** Options */
@@ -1182,12 +1227,28 @@ export interface components {
             questions: components["schemas"]["ExamQuestionResult"][];
             /** Score */
             score: number;
+            /** Stars */
+            stars: number;
+            /** Xp */
+            xp: number;
         };
         /**
          * ExamState
          * @enum {string}
          */
         ExamState: "new" | "generating" | "open" | "grading" | "passed" | "skipped" | "disabled" | "error";
+        /**
+         * ExamStats
+         * @description The operator's streak of right checked answers across exams, the best one, and lifetime XP.
+         */
+        ExamStats: {
+            /** Best */
+            best: number;
+            /** Streak */
+            streak: number;
+            /** Xp */
+            xp: number;
+        };
         /** ExamTurn */
         ExamTurn: {
             /** Error */
@@ -1229,6 +1290,7 @@ export interface components {
             /** Repo */
             repo: string;
             state: components["schemas"]["ExamState"];
+            stats: components["schemas"]["ExamStats"];
             /** Tip Cap */
             tip_cap: number;
         };
@@ -2426,6 +2488,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Bypass"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_api_exam__owner___name___pr__check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                pr: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Check"];
             };
         };
         responses: {

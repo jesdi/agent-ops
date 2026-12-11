@@ -250,7 +250,8 @@ describe('exam page', () => {
     await userEvent.tab()
     await userEvent.keyboard('{ArrowDown}')
     expect(screen.getByRole('radio', { name: 'the base SHA' })).toBeChecked()
-    await userEvent.tab()   // each question's Bypass, Tip and Ask buttons follow its answer
+    await userEvent.tab()   // a choice question's Check, then each question's Tip, Ask and Bypass buttons follow its answer
+    await userEvent.tab()
     await userEvent.tab()
     await userEvent.tab()
     await userEvent.tab()

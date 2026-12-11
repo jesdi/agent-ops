@@ -16,12 +16,15 @@ export const keptQuestion = <T extends Fields>(q: T): Chat & T => question({ ...
 export const openExam = (questions: Fields[], more: Fields = {}) =>
   ({ version: 1, repo: REPO, pr: 240, head_sha: SHA, questions, general: [], chat: true, ...more })
 
-/** A submitted attempt of this head, open to chat, with its result once graded. */
+/** A submitted attempt of this head, open to chat, with its result once graded: no stars and no XP, unless it says. */
 export const keptAttempt = (attempt: number, questions: Fields[], result: Fields | null, more: Fields = {}) =>
-  ({ attempt, questions, general: [], chat: true, result, ...more })
+  ({ attempt, questions, general: [], chat: true, result: result && { stars: 0, xp: 0, ...result }, ...more })
+
+/** The operator's stats before any check or grade. */
+export const NO_STATS = { streak: 0, best: 0, xp: 0 }
 
 /** The exam view: attempt 1 open with `questions`, unless `more` says otherwise. */
 export const examView = (questions: Fields[], more: Fields = {}) => ({
   repo: REPO, pr: 240, state: 'open', head_sha: SHA, debt: false, detail: 'attempt 1', attempt: 1, bypassed: null,
-  tip_cap: 3, exam: openExam(questions), attempts: [], ...more,
+  tip_cap: 3, exam: openExam(questions), attempts: [], stats: NO_STATS, ...more,
 })
