@@ -18,7 +18,8 @@ from tests.test_exam_question_bypass import GRADES, SIX, Box, bypass, without
 # re-verified here against the new package's script.
 PINNED = {"0.0.103": "84732ab6a13fd1680f144d56b29741796522a0259bd95cdadae6b9ba430484b0",
           "0.0.104": "84732ab6a13fd1680f144d56b29741796522a0259bd95cdadae6b9ba430484b0",   # pr-exam 0.1.1 in both
-          "0.0.105": "b3b69f2bb3116199e7d374244c1be2533b8008637d20eb10b0ac32a588921c13"}   # pr-exam 0.1.2
+          "0.0.105": "b3b69f2bb3116199e7d374244c1be2533b8008637d20eb10b0ac32a588921c13",   # pr-exam 0.1.2
+          "0.0.108": "f980b5b113e1dbca01153394c3fb98dcde73d32221af23ef82e44f4797101a60"}   # pr-exam 0.1.3
 PIN = json.loads((Path(__file__).parent.parent / ".my-skills.json").read_text())["skills"]["pr-exam"]["package"]
 SCRIPT = exam_runner.SCRIPT   # the installation the console runs
 
