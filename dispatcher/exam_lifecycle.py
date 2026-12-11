@@ -127,26 +127,13 @@ def exam_url(console_url: str, repo: str, pr: int) -> str:
 
 def status(cur: dict, sha: str, console_url: str) -> dict | None:
     """The `exam` status the exam's state earns on `sha`: the one rule behind every status
-    queued. None for a merged PR, whose exam is only debt, and for a disabled repo."""
-    if cur["merged"] or cur["state"] == ExamState.DISABLED:
+    queued. None for a disabled repo."""
+    if cur["state"] == ExamState.DISABLED:
         return None
     success = _success(cur)
     return {"sha": sha, "state": "success" if success else "pending",
             "description": success or "Exam in progress",
             "target_url": exam_url(console_url, cur["repo"], cur["pr"]) if console_url else ""}
-
-
-def _untouched(cur: dict) -> bool:
-    """Never started: no attempt, no debt, no status and no job."""
-    return cur["attempt"] == 0 and not cur["debt"] and cur["status"] is None and not cur["job"]
-
-
-def _ended(cur: dict, pr: dict, bypass: Bypass) -> bool:
-    """Whether the PR's end ends the exam with it: closed unmerged, or merged under a skip,
-    in a disabled repo or before any exam started."""
-    if not pr["merged"]:
-        return pr["state"] == "closed"
-    return bypass.state in (ExamState.SKIPPED, ExamState.DISABLED) or _untouched(cur)
 
 
 def _replaced(cur: dict, pr: dict, bypass: Bypass) -> bool:
@@ -169,23 +156,17 @@ def _follow(cur: dict, d: Path, pr: dict, bypass: Bypass) -> None:
         new_head(cur, d)
 
 
-def over(cur: dict) -> bool:
-    """A merged PR's exam is over once it is passed on the merged head."""
-    return cur["merged"] and cur["state"] == ExamState.PASSED
-
-
 def reconcile(cur: dict, d: Path, pr: dict, bypass: Bypass, console_url: str) -> bool:
     """Bring the exam in line with its PR as `pr` read it and `bypass` decided; True when
     that ends the exam, which the caller deletes (its learning records stay).
 
-    A PR closed unmerged ends its exam. A merged PR ends an exam that is passed on the
-    merged head, skipped or never started; any other exam of a merged PR is debt until it
-    is passed. An honoured defer is debt too, and holds only while the label is there."""
-    if _ended(cur, pr, bypass):
+    A closed PR, merged or not, ends its exam: once the code is in, a quiz on it is noise.
+    An honoured defer is debt, and holds only while the label is there."""
+    if pr["state"] == "closed":
         return True
-    cur.update(merged=pr["merged"], title=pr["title"])
+    cur["title"] = pr["title"]
     if not busy(cur):
         _follow(cur, d, pr, bypass)
-    cur["debt"] = (bypass.deferred or pr["merged"]) and cur["state"] != ExamState.PASSED
+    cur["debt"] = bypass.deferred and cur["state"] != ExamState.PASSED
     cur["due"] = status(cur, pr["head_sha"], console_url)
-    return over(cur)
+    return False
