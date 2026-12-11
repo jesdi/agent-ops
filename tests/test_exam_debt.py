@@ -11,12 +11,10 @@ test_exam_records.py:
         it reads every exam on the box, asks `exam_runner.Github` for each PR and reconciles it,
         through `exam_runner.session`, `exam_runner.PrExam` and `exam_runner.fetch_all`, as
         `--exam-run` does. A request for a PR runs the same reconcile (`exams.work`).
-    reconcile: merged + passed (or skipped)  -> exam page and data deleted, records kept, 404.
-               closed, not merged            -> exam deleted, no record written.
-               merged, exam not passed       -> kept, with `debt` true.
-               merged, passed on an older head -> judged against the merged head as debt.
-               merged, never an exam         -> nothing is created.
-    Passing a debt exam writes its records and posts no status.
+    reconcile: closed, merged or not -> exam page and data deleted, records kept, 404,
+                                        whatever state the exam was in.
+               merged, never an exam    -> nothing is created.
+    Debt is a deferred exam not yet passed, on an open PR.
 """
 import dataclasses
 import sys
@@ -128,39 +126,27 @@ def test_a_pr_closed_without_merging_loses_its_exam_and_writes_no_record(tmp_pat
     assert box.pr_exam.calls == []
 
 
-def test_a_merge_while_the_exam_is_pending_becomes_debt_and_is_listed(tmp_path, monkeypatch):
-    box = make(tmp_path, monkeypatch)
+@pytest.mark.parametrize("label", [None, DEFER])
+def test_a_merge_before_a_pass_deletes_the_exam_and_writes_no_record(tmp_path, monkeypatch, label):
+    box = make(tmp_path, monkeypatch, label)
     box.open(CLAUDE, 12)
     box.github.merge(CLAUDE, 12)
     assert sweep(box, monkeypatch) == 0
-    body = read(box, CLAUDE, 12).json()
-    assert body["state"] == "open" and body["debt"] is True
-    assert listed(box)[(CLAUDE, 12)]["debt"] is True
-
-
-def test_a_deferred_exam_whose_pr_is_merged_stays_open_debt_and_listed(tmp_path, monkeypatch):
-    box = make(tmp_path, monkeypatch, DEFER)
-    box.open(REPO, 240)
-    box.github.merge(REPO, 240)
-    assert sweep(box, monkeypatch) == 0
-    body = read(box, REPO, 240).json()
-    assert body["state"] == "open" and body["debt"] is True
-    assert listed(box)[(REPO, 240)]["debt"] is True
-
-
-def test_passing_a_debt_exam_of_a_merged_pr_writes_records_posts_no_status_and_clears_it(
-        tmp_path, monkeypatch):
-    box = make(tmp_path, monkeypatch)
-    box.open(CLAUDE, 12)
-    box.github.merge(CLAUDE, 12)
-    sweep(box, monkeypatch)
-    assert (CLAUDE, 12) in listed(box)
-    posted = list(box.github.statuses)
-    box.grade(CLAUDE, 12, read(box, CLAUDE, 12).json())
-    box.work()
-    assert len(box.records(CLAUDE)) == 5
-    assert box.github.statuses == posted
+    assert read(box, CLAUDE, 12).status_code == 404
     assert (CLAUDE, 12) not in listed(box)
+    assert box.records(CLAUDE) == []
+
+
+def test_a_merge_after_a_push_deletes_the_exam_without_a_delta(tmp_path, monkeypatch):
+    box = passed_box(tmp_path, monkeypatch, delta=[RETRY])
+    diff, box.github = box.github.diff, Gh()
+    box.github.diff = diff
+    box.api = lambda repo, pr: f"/api/exam/{repo}/{pr}"
+    box.github.head = NEW
+    box.github.merge(REPO, 240)
+    request(box, REPO, 240)
+    assert box.session.deltas() == []
+    assert read(box, REPO, 240).status_code == 404
 
 
 def test_a_deferred_exam_whose_pr_is_closed_without_merging_is_deleted(tmp_path, monkeypatch):
@@ -199,55 +185,13 @@ def test_a_github_error_on_one_pr_does_not_stop_the_sweep_of_the_others(tmp_path
     assert read(box, REPO, 240).json()["state"] == "open"
 
 
-def passed_then_pushed_and_merged(tmp_path, monkeypatch, delta):
-    """A pass on the first head, then a push and a merge with no request in between."""
-    box = passed_box(tmp_path, monkeypatch, delta=delta)
-    diff, box.github = box.github.diff, Gh()
-    box.github.diff = diff
-    box.api = lambda repo, pr: f"/api/exam/{repo}/{pr}"
-    box.github.head = NEW
-    box.github.merge(REPO, 240)
-    request(box, REPO, 240)
-    return box
-
-
-def test_a_pass_on_an_older_head_leaves_the_merged_heads_new_concept_as_debt(tmp_path, monkeypatch):
-    box = passed_then_pushed_and_merged(tmp_path, monkeypatch, delta=[RETRY])
-    body = read(box, REPO, 240).json()
-    assert (body["state"], body["debt"], body["head_sha"]) == ("open", True, NEW)
-    assert len(body["exam"]["questions"]) == 1
-    assert listed(box)[(REPO, 240)]["debt"] is True
-    assert not any(sha == NEW for _, sha, _, _ in box.posted())
-
-
-def test_a_pass_on_an_older_head_is_judged_against_the_merged_head_before_cleanup(tmp_path, monkeypatch):
-    box = passed_then_pushed_and_merged(tmp_path, monkeypatch, delta=[])
-    assert len(box.session.deltas()) == 1
-    assert read(box, REPO, 240).status_code == 404
-
-
-def test_a_skip_whose_label_was_removed_before_the_merge_becomes_debt(tmp_path, monkeypatch):
-    box = make(tmp_path, monkeypatch, SKIP)
-    request(box, REPO, 240)
-    assert read(box, REPO, 240).json()["state"] == "skipped"
-    box.github.labels = []
-    box.github.merge(REPO, 240)
-    assert sweep(box, monkeypatch) == 0
-    body = read(box, REPO, 240).json()
-    assert body["state"] == "open" and body["debt"] is True
-    assert listed(box)[(REPO, 240)]["debt"] is True
-
-
-def merged_debt(tmp_path, monkeypatch):
-    box = make(tmp_path, monkeypatch)
-    body = box.open(CLAUDE, 12)
-    box.github.merge(CLAUDE, 12)
-    sweep(box, monkeypatch)
-    return box, body
+def deferred_debt(tmp_path, monkeypatch):
+    box = make(tmp_path, monkeypatch, DEFER)
+    return box, box.open(CLAUDE, 12)
 
 
 def test_a_debt_exam_stays_listed_while_it_is_graded_and_after_a_failed_attempt(tmp_path, monkeypatch):
-    box, body = merged_debt(tmp_path, monkeypatch)
+    box, body = deferred_debt(tmp_path, monkeypatch)
     box.grade(CLAUDE, 12, body, wrong=("q0", "q1"))
     entry = listed(box)[(CLAUDE, 12)]
     assert (entry["state"], entry["debt"]) == ("grading", True)
@@ -259,7 +203,7 @@ def test_a_debt_exam_stays_listed_while_it_is_graded_and_after_a_failed_attempt(
 
 def test_a_debt_exam_whose_grading_failed_stays_listed(tmp_path, monkeypatch):
     import subprocess
-    box, body = merged_debt(tmp_path, monkeypatch)
+    box, body = deferred_debt(tmp_path, monkeypatch)
     box.session.grade_error = subprocess.CalledProcessError(1, "session")
     box.grade(CLAUDE, 12, body)
     box.work()
@@ -267,18 +211,9 @@ def test_a_debt_exam_whose_grading_failed_stays_listed(tmp_path, monkeypatch):
     assert (entry["state"], entry["debt"]) == ("error", True)
 
 
-def test_a_passed_debt_exam_of_a_merged_pr_is_deleted_with_its_records_kept(tmp_path, monkeypatch):
-    box, body = merged_debt(tmp_path, monkeypatch)
-    posted = list(box.github.statuses)
-    box.grade(CLAUDE, 12, body)
-    box.work()
-    assert read(box, CLAUDE, 12).status_code == 404
-    assert len(box.records(CLAUDE)) == 5
-    assert box.github.statuses == posted
-
-
 def test_the_listing_holds_every_exam_on_the_box_debt_or_not(tmp_path, monkeypatch):
-    box, _ = merged_debt(tmp_path, monkeypatch)
+    box, _ = deferred_debt(tmp_path, monkeypatch)
+    box.github.labels = []
     box.open(REPO, 240)
     response = box.client.get("/api/exams", headers=HEADERS)
     assert response.json() == {"exams": [
@@ -293,7 +228,7 @@ def test_the_listing_is_refused_without_the_tailscale_header(tmp_path, monkeypat
     assert box.client.get("/api/exams").status_code == 401
 
 
-def test_a_push_and_merge_during_grading_leaves_the_merged_head_as_debt(tmp_path, monkeypatch):
+def test_a_push_and_merge_during_grading_deletes_the_exam(tmp_path, monkeypatch):
     box = make(tmp_path, monkeypatch)
     body = box.open(REPO, 240)
 
@@ -303,8 +238,5 @@ def test_a_push_and_merge_during_grading_leaves_the_merged_head_as_debt(tmp_path
     box.session.during = pushed_and_merged
     box.grade(REPO, 240, body)
     box.work()
-    box.work()
-    body = read(box, REPO, 240).json()
-    assert (body["state"], body["debt"], body["head_sha"]) == ("open", True, NEW)
-    assert listed(box)[(REPO, 240)]["debt"] is True
+    assert read(box, REPO, 240).status_code == 404
     assert box.records(REPO) == []

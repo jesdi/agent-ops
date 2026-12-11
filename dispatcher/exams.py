@@ -99,7 +99,7 @@ def request(state_dir: str | Path, repo: str, pr: int) -> dict:
         if doc is None:
             doc = {"repo": repo, "pr": pr, "title": "", "state": ExamState.NEW, "head_sha": None,
                    "debt": False, "detail": "", "attempt": 0, "requested": 0, "reconciled": 0,
-                   "stale": False, "job": None, "status": None, "due": None, "merged": False,
+                   "stale": False, "job": None, "status": None, "due": None,
                    "passed_concepts": [], "grading": None, "followup": None, "delta": False,
                    "results": [], "bypassed": None}
         elif doc["state"] == ExamState.ERROR and not doc["grading"]:
@@ -660,7 +660,7 @@ def _run_job(cfg, doc, io) -> bool:
         return False
     try:
         change = _execute(cfg, doc, job, pr, chosen.model_id, io)
-        pr = io.github.pr(doc["repo"], doc["pr"])   # after the session: has its head moved, is it merged
+        pr = io.github.pr(doc["repo"], doc["pr"])   # after the session: has its head moved, is it closed
     except BaseException:
         _finish(cfg, doc, job, _released)
         raise
