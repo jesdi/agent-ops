@@ -42,10 +42,11 @@ def test_implement_launch_bounds_driver_roles_to_current_grants(tmp_path, monkey
     assert 'Retry the approved failing ticket.' in prompt
     models = json.loads((wt / '.agent' / 'runtime-models.json').read_text())
     assert set(models) == {'test-writer', 'implementer', 'reviewer',
-                           'fixer', 'final-reviewer', 'conflict', 'pr-writer'}
+                           'fixer', 'final-reviewer', 'conflict', 'pr-writer', 'arbiter'}
     assert models['implementer'] == [str(primary), str(primary)]
     expected_review = 'openai/gpt-5-codex@medium' if granted else str(primary)
     assert models['reviewer'] == models['final-reviewer'] == [expected_review]
+    assert models['arbiter'] == ([expected_review, str(primary)] if granted else [str(primary)])
     assert set(sum(models.values(), [])) == {str(primary), expected_review}
     assert 'preflight' in prompt and 'ledger' in prompt and 'PR' in prompt
     assert ('same-provider' in prompt) == (not granted)
