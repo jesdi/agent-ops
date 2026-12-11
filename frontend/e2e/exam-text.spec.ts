@@ -19,7 +19,7 @@ const REMOVED = [6]
 
 const question = <T extends object>(q: T) => ({ tips: 0, tips_left: 3, assisted: false, thread: [], ...q })
 const reply = { id: 't1', kind: 'question', message: 'Is a scan ever lost?', text: `It depends:\n\`\`\`ts\n${LONG_LINE}\n\`\`\``, status: 'done', error: null }
-const base = { repo: 'acme/parcel-tracker', pr: 42, head_sha: SHA, debt: false, detail: 'attempt 1', attempt: 1, bypassed: null, tip_cap: 3 }
+const base = { repo: 'acme/parcel-tracker', pr: 42, head_sha: SHA, debt: false, detail: 'attempt 1', attempt: 1, bypassed: null, tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 } }
 const open = {
   ...base, state: 'open', attempts: [],
   exam: {
@@ -37,7 +37,7 @@ const graded = {
   attempts: [{
     attempt: 1, general: [], chat: true,
     questions: ['q1', 'q2'].map((id) => question({ id, type: 'text', prompt: PROMPT, tips_left: null })),
-    result: { passed: true, score: 1, max: 2, questions: ['q1', 'q2'].map((id) => ({ id, concept: 'scans', points: 0.5, explanation: WRITTEN, feedback: WRITTEN, hunk: HUNK })) },
+    result: { passed: true, score: 1, max: 2, stars: 1, xp: 10, questions: ['q1', 'q2'].map((id) => ({ id, concept: 'scans', points: 0.5, explanation: WRITTEN, feedback: WRITTEN, hunk: HUNK })) },
   }],
 }
 
@@ -239,7 +239,7 @@ const SHORT = '@@ -1,3 +1,4 @@ scans\n select parcel\n\n--- comment\n+\torder  b
 test('a selection in a code box or a diff quotes its exact text', async ({ page }) => {
   const code = 'def scan(parcel):\n\n    store(parcel)  # `once`\n\treturn'
   const view = { ...graded, attempts: [{ ...graded.attempts[0], questions: [question({ id: 'q1', type: 'text', prompt: `Why?\n\`\`\`\n${code}\n\`\`\`` })],
-    result: { passed: true, score: 0.5, max: 1, questions: [{ id: 'q1', concept: 'scans', points: 0.5, hunk: SHORT }] } }] }
+    result: { passed: true, score: 0.5, max: 1, stars: 1, xp: 5, questions: [{ id: 'q1', concept: 'scans', points: 0.5, hunk: SHORT }] } }] }
   await openPage(page, view)
   const message = page.getByRole('textbox', { name: 'Message about this question' })
   for (const [box, text] of [[codeBox(page), code], [diffBox(page), SHORT.trim()]] as const) {

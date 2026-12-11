@@ -12,6 +12,7 @@ status) is `exam_lifecycle`'s: a request, the daily sweep and the end of every j
 the exam in line with the PR through `_reconcile`."""
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ from enum import StrEnum
 from types import SimpleNamespace
 from typing import Iterator
 
-from dispatcher import exam_lifecycle, exam_migration, exam_threads, priority
+from dispatcher import exam_lifecycle, exam_migration, exam_stats, exam_threads, priority
 from dispatcher.config import routed_providers
 from dispatcher.exam_lifecycle import ExamState
 from dispatcher.exam_threads import Ask, Prompt
@@ -43,6 +44,7 @@ class Refusal(StrEnum):
     UNKNOWN = "unknown"         # no such question
     INCOMPLETE = "incomplete"   # an answer is missing
     BUSY = "busy"               # a turn already runs there
+    INVALID = "invalid"         # an answer the question cannot take, or a question that takes no check
     USAGE = "usage"             # the usage gate admits no model
     TOO_LONG = "too long"       # the turn's prompt is over the skill's limit
     UNAVAILABLE = "unavailable" # the skill could not build the turn's prompt
@@ -124,9 +126,10 @@ def view(state_dir: str | Path, repo: str, pr: int) -> dict | None:
         doc = _load(state_dir, repo, pr)
         if doc is None:
             return None
-        return {**doc, "tip_cap": exam_threads.TIPS,
+        return {**doc, "tip_cap": exam_threads.TIPS, "stats": exam_stats.served(state_dir),
                 "exam": _attempt(state_dir, doc, doc["attempt"]) if doc["state"] == ExamState.OPEN else None,
-                "attempts": [{"attempt": n, **_attempt(state_dir, doc, n), "result": result}
+                "attempts": [{"attempt": n, **_attempt(state_dir, doc, n),
+                              "result": result and {**result, **exam_stats.reward(result)}}
                              for n, result in _submitted(doc)]}
 
 
@@ -138,11 +141,30 @@ def _submitted(doc: dict) -> list[tuple[int, dict | None]]:
 
 
 def _attempt(state_dir, doc: dict, n: int) -> dict:
-    """Attempt `n`'s served questions with their chat, its general chat and what it takes now."""
+    """Attempt `n`'s served questions with their chat, its general chat and what it takes now. A
+    checked question carries its verdict and takes no tip."""
     adir = attempt_dir(state_dir, doc["repo"], doc["pr"], n)
     served, turns, open_ = public(state_dir, doc["repo"], doc["pr"], n), exam_threads.turns(adir), _taking(doc, n)
+    locked = _locked(adir)
     return {**served, "chat": _chatting(adir, doc, n), "general": exam_threads.general_view(turns),
-            "questions": [{**q, **exam_threads.question_view(q["id"], turns, open_)} for q in served["questions"]]}
+            "questions": [{**q, **exam_threads.question_view(q["id"], turns, open_ and q["id"] not in locked),
+                           "checked": _verdict(adir, q["id"], locked[q["id"]]) if q["id"] in locked else None}
+                          for q in served["questions"]]}
+
+
+def _locked(adir: Path) -> dict:
+    """The attempt's checked answers, locked: {question id: option index}."""
+    try:
+        return json.loads((adir / "checked.json").read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def _verdict(adir: Path, question: str, answer: int) -> dict:
+    """A checked answer marked from the attempt's key, with the key's explanation and hunk."""
+    key = json.loads((adir / "exam.json").read_text())["key"][question]
+    return {"answer": answer, "correct": answer == key["answer"], "correct_answer": key["answer"],
+            "explanation": key["explanation"], "hunk": key["hunk"]}
 
 
 def _taking(doc: dict, n: int) -> bool:
@@ -366,9 +388,10 @@ def submit(state_dir, repo: str, pr: int, attempt: int, head_sha: str, answers: 
         if not _is_open(doc, attempt, head_sha):
             raise Refused(Refusal.CONFLICT, "this attempt is not open for answers")
         questions = public(state_dir, repo, pr, attempt)["questions"]
+        d = attempt_dir(state_dir, repo, pr, attempt)
+        answers = {**answers, **_locked(d)}   # a checked answer is locked
         if not _complete(questions, answers, doc["bypassed"]):
             raise Refused(Refusal.INCOMPLETE, "every question needs an answer")
-        d = attempt_dir(state_dir, repo, pr, attempt)
         _save_submission(d, questions, answers, doc["bypassed"], exam_threads.assisted(exam_threads.turns(d)))
         doc.update(state=ExamState.GRADING, grading={"attempt": attempt}, bypassed=None)
         _write(state_dir, doc)
@@ -396,15 +419,50 @@ def bypass(state_dir, repo: str, pr: int, attempt: int, head_sha: str, question:
         if not _is_open(doc, attempt, head_sha):
             raise Refused(Refusal.CONFLICT, "this attempt cannot change its bypass")
         _require(question, public(state_dir, repo, pr, attempt)["questions"])
-        if doc["bypassed"] != (None if on else question):   # a bypass needs none held, an undo this one
+        # a bypass needs none held and a question not checked, an undo this one
+        held = doc["bypassed"] == question if not on else \
+            doc["bypassed"] is None and question not in _locked(attempt_dir(state_dir, repo, pr, attempt))
+        if not held:
             raise Refused(Refusal.CONFLICT, "this attempt cannot change its bypass")
         doc["bypassed"] = question if on else None
         _write(state_dir, doc)
 
 
-def _require(question: str, questions: list[dict]) -> None:
-    if question not in {q["id"] for q in questions}:
+def _require(question: str, questions: list[dict]) -> dict:
+    """The question with id `question`; Refused with UNKNOWN when the exam lacks it."""
+    found = next((q for q in questions if q["id"] == question), None)
+    if found is None:
         raise Refused(Refusal.UNKNOWN, "the exam has no such question")
+    return found
+
+
+def _checkable(q: dict, answer: int, bypassed: str | None) -> None:
+    """Refused with INVALID unless `answer` is an option of the choice question `q`, and with
+    CONFLICT when `q` is the bypassed question."""
+    if q["type"] != "choice" or not 0 <= answer < len(q["options"]):
+        raise Refused(Refusal.INVALID, "only an option of a choice question can be checked")
+    if bypassed == q["id"]:
+        raise Refused(Refusal.CONFLICT, "a bypassed question cannot be checked")
+
+
+def check(state_dir, repo: str, pr: int, attempt: int, head_sha: str, question: str, answer: int) -> None:
+    """Lock `answer` to the choice question `question` of the open attempt, marked from its key, and
+    count it once in the streak; the same answer again changes nothing. Refused with CONFLICT for any
+    but the open current attempt, the bypassed question, or another answer to a locked one; with
+    UNKNOWN for a question the attempt lacks; with INVALID for a text question or no such option."""
+    with state_lock(state_dir, LOCK):
+        doc = _load(state_dir, repo, pr)
+        if not _is_open(doc, attempt, head_sha):
+            raise Refused(Refusal.CONFLICT, "this attempt is not open for answers")
+        _checkable(_require(question, public(state_dir, repo, pr, attempt)["questions"]), answer, doc["bypassed"])
+        adir = attempt_dir(state_dir, repo, pr, attempt)
+        locked = _locked(adir)
+        if question in locked:
+            if locked[question] != answer:
+                raise Refused(Refusal.CONFLICT, "this question's answer is locked")
+            return
+        write_json_atomic(adir / "checked.json", {**locked, question: answer})
+        exam_stats.checked(state_dir, _verdict(adir, question, answer)["correct"])
 
 
 def _grading_request(job: Path, doc, sha: str, diff: str, key: dict, answers: dict, texts: list) -> Path:
@@ -526,6 +584,10 @@ def _graded(cfg, attempt_dir: Path, scored: dict, diff: str, io):
             return
         exam = json.loads((attempt_dir / "exam.json").read_text())
         cur.update(_graded_fields(cur, scored, exam))
+        # the key names this attempt's own exam, so a regenerated attempt of the same number still earns
+        exam_key = hashlib.sha256((attempt_dir / "exam.json").read_bytes()).hexdigest()[:16]
+        exam_stats.award(cfg.state_dir, f"{cur['repo']}#{cur['pr']}/{cur['attempt']}/{exam_key}",
+                         exam_stats.reward(scored)["xp"])
         if scored["passed"]:
             (d / "passed.diff").write_text(diff)
             cur["state"] = ExamState.PASSED
@@ -771,7 +833,9 @@ def _open_to(state_dir, doc: dict | None, ask: Ask) -> Path:
 
 
 def _takes(adir: Path, doc: dict, ask: Ask) -> bool:
-    return _chatting(adir, doc, ask.attempt) and (ask.kind != "tip" or _taking(doc, ask.attempt))
+    """A tip needs the open attempt and a question not checked yet."""
+    tip_ok = _taking(doc, ask.attempt) and ask.question not in _locked(adir)
+    return _chatting(adir, doc, ask.attempt) and (ask.kind != "tip" or tip_ok)
 
 
 def _free(turns: list, ask: Ask) -> None:

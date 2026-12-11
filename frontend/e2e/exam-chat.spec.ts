@@ -8,7 +8,7 @@ const reply = (id: string, kind: string, text: string) => ({ id, kind, message: 
 const question = (id: string, prompt: string) => ({ id, type: 'text', prompt, tips: 0, tips_left: 3, assisted: true, thread: [reply(`${id}t`, 'question', HUNK)] })
 const view = {
   repo: 'jesdi/general-skills', pr: 240, state: 'open', head_sha: SHA, debt: false, detail: 'attempt 1, 2 questions',
-  attempt: 1, bypassed: null, attempts: [], tip_cap: 3,
+  attempt: 1, bypassed: null, attempts: [], tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 },
   exam: {
     version: 1, repo: 'jesdi/general-skills', pr: 240, head_sha: SHA, chat: true,
     questions: [question('q1', 'Why does the lease compare the head SHA?'), question('q2', 'Why is the base SHA rechecked before merging?')],

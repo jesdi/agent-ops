@@ -20,10 +20,10 @@ const results = IDS.map((id, i) => ({
   ...[{ points: 1, help: 'assisted' }, { points: 0, ...PARTS }, { help: 'bypassed', ...PARTS }, { points: 0.5, help: 'assisted', ...PARTS }, { points: 1 }][i],
 }))
 const attempt = (n: number, passed: boolean, thread: object[] = []) =>
-  ({ attempt: n, general: [], chat: true, questions: questions(thread), result: { passed, score: 2.5, max: 4, questions: results } })
+  ({ attempt: n, general: [], chat: true, questions: questions(thread), result: { passed, score: 2.5, max: 4, stars: passed ? 1 : 0, xp: 25, questions: results } })
 const view = (attempts: object[], more: object = {}) => ({
   repo: 'acme/parcel-tracker', pr: 42, state: 'passed', head_sha: '4f1c2ab'.padEnd(40, '0'), debt: false, detail: '',
-  attempt: attempts.length, bypassed: null, tip_cap: 3, exam: null, attempts, ...more,
+  attempt: attempts.length, bypassed: null, tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 }, exam: null, attempts, ...more,
 })
 const passed = view([attempt(1, true, [turn({})])])
 

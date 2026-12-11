@@ -37,7 +37,7 @@ describe('exam page progress', () => {
       expect(within(card).getAllByRole('heading').map((h) => h.textContent)).toEqual([`Question ${i + 1}`])
       for (const name of ['Tip 0 / 3', 'Ask', 'Bypass']) expect(within(card).getByRole('button', { name })).toBeInTheDocument()
     })
-    expect(within(outline()).getByText('3 of 5 ready')).toBeInTheDocument()
+    expect(within(outline()).getByText('3 / 5 answered')).toBeInTheDocument()
     expect(statuses()).toEqual([
       'Question 1 Answered', 'Question 2 Answered', 'Question 3 Not answered', 'Question 4 Not answered', 'Question 5 Answered',
     ])
@@ -67,15 +67,15 @@ describe('exam page progress', () => {
     serveBypass(view)
     answered(five, { q1: 0, q2: 'It retries once.', q4: 'It waits.', q5: 1 })
     await openPage(view, five[0]!.prompt)
-    expect(screen.getByText('4 of 5 ready')).toBeInTheDocument()
+    expect(screen.getByText('4 / 5 answered')).toBeInTheDocument()
     await press('Bypass')
-    expect(await screen.findByText('5 of 5 ready')).toBeInTheDocument()
+    expect(await screen.findByText('4 / 5 answered')).toBeInTheDocument()
     expect(screen.getByText('Every question is ready.')).toBeInTheDocument()
     expect(screen.queryByText('Still to answer:')).not.toBeInTheDocument()
     expect(statuses()[2]).toBe('Question 3 Bypassed')
     expect(submit()).toBeEnabled()
     await press('Undo bypass')
-    expect(await screen.findByText('4 of 5 ready')).toBeInTheDocument()
+    expect(await screen.findByText('4 / 5 answered')).toBeInTheDocument()
     expect(missing().map((link) => link.getAttribute('aria-label'))).toEqual(['Question 3'])
     expect(submit()).toBeDisabled()
   })
@@ -91,13 +91,13 @@ describe('exam page progress', () => {
     expect(statuses()).toEqual(['Question 1 Answered', 'Question 2 Not answered'])
     await pressFirst('Bypass')
     await waitFor(() => expect(statuses()).toEqual(['Question 1 Bypassed', 'Question 2 Not answered']))
-    expect(screen.getByText('1 of 2 ready')).toBeInTheDocument()
+    expect(screen.getByText('0 / 2 answered')).toBeInTheDocument()
     await pressFirst('Undo bypass')
     await waitFor(() => expect(statuses()).toEqual(['Question 1 Answered', 'Question 2 Not answered']))
     expect(box).toHaveValue('Kept')
-    expect(screen.getByText('1 of 2 ready')).toBeInTheDocument()
+    expect(screen.getByText('1 / 2 answered')).toBeInTheDocument()
     await userEvent.clear(box)
-    expect(screen.getByText('0 of 2 ready')).toBeInTheDocument()
+    expect(screen.getByText('0 / 2 answered')).toBeInTheDocument()
   })
 
   it('is only on the page while the exam is open', async () => {
@@ -285,7 +285,7 @@ describe('exam text', () => {
   it('names an open answer by its whole prompt, and shows its options as plain text', async () => {
     const option = `Call \`retry()\` **now** [y](https://example.com/y)`
     const prompt = 'Does `__init__` call\n__init__ or List<int>?'
-    await openPage(examView([question({ id: 'q1', type: 'choice', prompt, options: [option, 'b'] }), question({ id: 'q2', type: 'text', prompt })]), '0 of 2 ready')
+    await openPage(examView([question({ id: 'q1', type: 'choice', prompt, options: [option, 'b'] }), question({ id: 'q2', type: 'text', prompt })]), '0 / 2 answered')
     const name = 'Does __init__ call\n__init__ or List<int>?'   // a browser makes the line break a space
     expect(screen.getByRole('textbox', { name })).toBeInTheDocument()
     expect(within(screen.getByRole('radiogroup', { name })).getByRole('radio', { name: option })).toBeInTheDocument()
@@ -312,7 +312,7 @@ describe('exam text', () => {
     ['spaces after fences', `\`\`\`${' '.repeat(100_000)}x\n`.repeat(2)],
   ])('is quick to read a long text with %s', async (_, prompt) => {
     const started = performance.now()
-    await openPage(examView([question({ id: 'q1', type: 'text', prompt })]), '0 of 1 ready')
+    await openPage(examView([question({ id: 'q1', type: 'text', prompt })]), '0 / 1 answered')
     expect(performance.now() - started).toBeLessThan(1500)
     expect(document.getElementById('question-1-1-prompt')!.textContent).toBe(prompt)
   })

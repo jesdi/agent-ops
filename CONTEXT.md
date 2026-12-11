@@ -355,6 +355,17 @@ The note of the implement session's last `working` report, for example
 "2/4 tickets merged". The console shows it on the task page while the task
 is in implement.
 
+**Checked answer**:
+A choice answer of the open exam attempt that the operator checked before
+submitting: `attempts/<n>/checked.json` locks it, the page shows the key's
+verdict, explanation and hunk, and the question takes no more tips and no
+bypass. At submit it is the answer. Text questions are never checked.
+
+**Exam stats**:
+`<state_dir>/exams/stats.json`, kept across exams: the streak of right checked
+answers, the best streak, and lifetime XP, added once per graded attempt.
+`dispatcher/exam_stats.py` owns the stars and XP formulas.
+
 **Gate**:
 The target repository's own green check (`gate_cmd` in targets.yaml —
 tests, lint, CRAP), run by the implement session for every ticket and in review.

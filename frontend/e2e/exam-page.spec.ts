@@ -9,7 +9,7 @@ const Q2 = 'Why is the parcel stored before the courier is called?'
 const question = <T extends object>(q: T) => ({ tips: 0, tips_left: 3, assisted: false, thread: [], ...q })
 const view = {
   repo: 'acme/parcel-tracker', pr: 42, state: 'open', head_sha: SHA, debt: false, detail: 'attempt 1, 2 questions',
-  attempt: 1, bypassed: null, attempts: [], tip_cap: 3,
+  attempt: 1, bypassed: null, attempts: [], tip_cap: 3, stats: { streak: 0, best: 0, xp: 0 },
   exam: {
     version: 1, repo: 'acme/parcel-tracker', pr: 42, head_sha: SHA, chat: true, general: [],
     questions: [
@@ -284,7 +284,7 @@ const submitted = {
 const grading = { ...view, state: 'grading', exam: null, attempts: [submitted] }
 const followUp = {
   ...view, attempt: 2, detail: 'attempt 2, 2 questions',
-  attempts: [{ ...submitted, result: { passed: false, score: 0, max: 2, questions: [] } }],
+  attempts: [{ ...submitted, result: { passed: false, score: 0, max: 2, stars: 0, xp: 0, questions: [] } }],
 }
 const draft = (page: Page) => page.evaluate("localStorage.getItem('agent-ops:exam-draft:v1:acme/parcel-tracker#42')")
 
@@ -476,7 +476,7 @@ const five = [choice('q9'), text('a b'), choice('constructor'), text('#"]%41/'),
 const fiveView = { ...view, detail: 'attempt 1, 5 questions', exam: { ...view.exam, questions: five } }
 const outline = (page: Page) => page.getByRole('navigation', { name: 'Questions' })
 const heading = (page: Page, n: number) => page.getByRole('heading', { name: `Question ${n}`, exact: true })
-const progress = (page: Page) => page.getByRole('button', { name: /^\d of 5 ready$/ })
+const progress = (page: Page) => page.getByRole('button', { name: /^\d \/ 5 answered$/ })
 const submit = (page: Page) => page.getByRole('button', { name: 'Submit answers' })
 const box = async (of: Locator) => (await of.boundingBox())!
 
@@ -519,7 +519,7 @@ test('the open exam is a page of cards in the served order, with a sticky outlin
     for (const name of ['Tip 0 / 3', 'Ask', 'Bypass']) await expect(cards.nth(i).getByRole('button', { name, exact: true })).toBeVisible()
   }
   await expect(page.getByText('Attempt 1 · Head 4f1c2ab', { exact: true })).toBeVisible()
-  await expect(outline(page).getByText('3 of 5 ready', { exact: true })).toBeVisible()
+  await expect(outline(page).getByText('3 / 5 answered', { exact: true })).toBeVisible()
   await expect(outline(page).getByRole('link')).toHaveText([/1\s*Answered/, /2\s*Answered/, /3\s*Not answered/, /4\s*Not answered/, /5\s*Answered/])
   await expect(page.getByText('Still to answer:').locator('..').getByRole('link')).toHaveText(['3', '4'])
   await expect(submit(page)).toBeDisabled()
@@ -563,7 +563,7 @@ for (const width of [1280, 390]) {
 
     await answerRest(page)
     await expect(page.getByText('Every question is ready.', { exact: true })).toBeVisible()
-    await expect(outline(page).getByText('5 of 5 ready', { exact: true })).toBeVisible()
+    await expect(outline(page).getByText('5 / 5 answered', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Bypass', exact: true }).last().focus()
     await page.keyboard.press('Tab')
     await expect(submit(page)).toBeFocused()
