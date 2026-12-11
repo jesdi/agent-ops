@@ -609,5 +609,8 @@ def read(repo: str, owner: str, number: int, run=subprocess.run) -> Board:
     rows = json.loads(_gh(run, [
         "issue", "list", "--repo", repo, "--state", "all", "--limit", "1000",
         "--json", "number,title,state,stateReason"]))
-    return Board(fields=f, items=join(items, rows),
+    # A shared board holds other members' numbers too: join only `repo`'s.
+    ours = [i for i in items
+            if i.number is None or i.repository.lower() == repo.lower()]
+    return Board(fields=f, items=join(ours, rows),
                  issues={r["number"]: r for r in rows}, run=run)

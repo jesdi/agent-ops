@@ -27,7 +27,9 @@ def _board(*items):
     return json.dumps({"data": {"node": {"items": {
         "pageInfo": {"hasNextPage": False, "endCursor": None},
         "nodes": [{"id": i[0],
-                   "content": {"number": i[1]} if i[1] is not None else None,
+                   "content": {"number": i[1],
+                               "repository": {"nameWithOwner": REPOSITORY.repo}}
+                   if i[1] is not None else None,
                    "title": {"text": i[2] if len(i) > 2 else ""}}
                   for i in items]}}}})
 
@@ -371,6 +373,90 @@ def test_item_id_title_join_ambiguous_duplicate_titles_raises(monkeypatch):
     import pytest
     with pytest.raises(LookupError):
         github.GitHubClient()._item_id(REPOSITORY, 7)
+
+
+def test_claim_moves_this_repositorys_card_when_another_member_shares_the_number(
+        monkeypatch):
+    """#234: one board, two member repositories, both with issue #7, the
+    other repository's card listed first. Claiming portfolio_eval#7 must move
+    portfolio_eval#7's card, not the other one."""
+    calls = _shared_board(monkeypatch, _card("OTHER7", "jesdi/other"), _card("OURS7"))
+    github.GitHubClient().claim(REPOSITORY, github.Candidate(7, "T7", "u7"))
+    assert _edited_ids(calls) and set(_edited_ids(calls)) == {"OURS7"}
+
+
+OTHER = dc_replace(REPOSITORY, name="other", repo="jesdi/other", github_id=2,
+                   clone_path="/home/agent/repos/other")
+
+
+def _shared_board(monkeypatch, *nodes, title="Private task"):
+    """A board of `nodes` shared by several members, portfolio_eval#7's issue
+    titled `title` (read with the stored auth); returns every _run call."""
+    calls = []
+
+    def fake_run(args, cwd=None, env=None):
+        calls.append((args, env))
+        joined = " ".join(args)
+        if "projectV2(number" in joined:
+            return LIVE
+        if "api graphql" in joined:
+            return json.dumps({"data": {"node": {"items": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": list(nodes)}}}})
+        if "issue view" in joined:
+            return json.dumps({"title": title})
+        return ""
+
+    monkeypatch.setattr(github, "_run", fake_run)
+    return calls
+
+
+def _card(item_id, repo="jesdi/portfolio_eval", number=7):
+    return {**_rank_node(number, repo=repo, status="Ready"), "id": item_id}
+
+
+def _edited_ids(calls):
+    return [a[a.index("--id") + 1] for a, _ in calls if "item-edit" in a]
+
+
+def test_item_id_finds_the_other_members_card_listed_second(monkeypatch):
+    _shared_board(monkeypatch, _card("OURS7"), _card("OTHER7", "jesdi/other"))
+    assert github.GitHubClient()._item_id(OTHER, 7) == "OTHER7"
+
+
+@pytest.mark.parametrize("write", [
+    lambda c: c.release(REPOSITORY, 7, "x"),
+    lambda c: c.cancel(REPOSITORY, 7),
+    lambda c: c.set_boost(REPOSITORY, 7, 1)], ids=["release", "cancel", "set_boost"])
+def test_every_card_write_edits_only_this_repositorys_card(monkeypatch, write):
+    calls = _shared_board(monkeypatch, _card("OTHER7", "jesdi/other"), _card("OURS7"))
+    write(github.GitHubClient())
+    assert _edited_ids(calls) and set(_edited_ids(calls)) == {"OURS7"}
+
+
+def test_item_id_compares_the_repository_case_insensitively(monkeypatch):
+    _shared_board(monkeypatch, _card("OTHER7", "jesdi/other"),
+                  _card("OURS7", "Jesdi/Portfolio_Eval"))
+    assert github.GitHubClient()._item_id(REPOSITORY, 7) == "OURS7"
+
+
+def test_item_id_joins_a_hidden_item_when_only_another_members_number_is_visible(
+        monkeypatch):
+    calls = _shared_board(
+        monkeypatch, _card("OTHER7", "jesdi/other"),
+        {"id": "H1", "content": None, "title": {"text": "Private task"}})
+    assert github.GitHubClient()._item_id(REPOSITORY, 7) == "H1"
+    assert all(env is None for a, env in calls if "issue view" in " ".join(a))
+
+
+def test_item_id_without_a_card_for_this_repository_raises_and_claim_edits_nothing(
+        monkeypatch):
+    calls = _shared_board(monkeypatch, _card("OTHER7", "jesdi/other"))
+    with pytest.raises(LookupError, match=r"#7 .*project 1 .*0 items match"):
+        github.GitHubClient()._item_id(REPOSITORY, 7)
+    with pytest.raises(LookupError):
+        github.GitHubClient().claim(REPOSITORY, github.Candidate(7, "T7", "u7"))
+    assert _edited_ids(calls) == []
 
 
 def test_run_status_running_is_empty(monkeypatch):
@@ -832,11 +918,11 @@ def test_item_lookup_never_lists_the_whole_board_with_item_list(monkeypatch):
         if "projectV2(number" in joined:
             return LIVE
         if "api graphql" in joined:
-            return _board(("ITEM7", 7))
+            return _board(("ITEM7", 7), ("ITEM8", 8))
         return ""
 
     monkeypatch.setattr(github, "_run", fake_run)
-    assert github.GitHubClient()._item_id(REPOSITORY, 7) == "ITEM7"
+    assert github.GitHubClient()._item_id(REPOSITORY, 8) == "ITEM8"
     assert not any("item-list" in a for a in calls)
     query = next(a for a in calls if a[:3] == ["gh", "api", "graphql"]
                  and not any("projectV2(number" in x for x in a))

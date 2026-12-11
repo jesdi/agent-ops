@@ -268,8 +268,12 @@ class GitHubClient:
     def _item_id(self, repository: Repository, issue: int) -> str:
         items = self._board_items(repository)
         for item in items:
-            if item.number == issue:
+            if item.number == issue and item.repository.lower() == repository.repo.lower():
                 return item.id
+        return self._hidden_item_id(repository, issue, items)
+
+    def _hidden_item_id(self, repository: Repository, issue: int,
+                        items: list[board.Item]) -> str:
         # The project-scope token cannot expand linked issues of a private
         # repo (the item has no number). GitHub syncs linked-item titles
         # to issue titles, so the title — fetched with the stored repo auth —
@@ -281,7 +285,7 @@ class GitHubClient:
                    if item.number is None and item.title == title]
         if len(matches) == 1:
             return matches[0]
-        raise LookupError(f"issue #{issue} not on project {repository.project.board.number}"
+        raise LookupError(f"issue #{issue} of {repository.repo} not on project {repository.project.board.number}"
                           f" (title join: {len(matches)} items match {title!r})")
 
     def issue_view(self, repo: str, number: int) -> dict:

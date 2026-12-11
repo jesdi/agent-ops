@@ -29,9 +29,10 @@ LIVE_FIELDS = fields_reply()
 
 
 def _node(item_id, number, title="", status=None, impact=None, effort=None,
-          area=None):
+          area=None, repository="o/a"):
     return {"id": item_id,
-            "content": {"number": number} if number is not None else None,
+            "content": {"number": number, "repository": {
+                "nameWithOwner": repository}} if number is not None else None,
             "title": {"text": title},
             "status": {"name": status} if status else None,
             "area": {"name": area} if area else None,
@@ -119,6 +120,53 @@ def test_join_uses_the_title_when_the_token_cannot_see_the_issue():
 def test_join_skips_a_title_two_issues_share():
     items = [board.Item("I1", None, "Dup", None, None, None, None)]
     assert board.join(items, [_issue(1, "Dup"), _issue(2, "Dup")]) == {}
+
+
+def test_read_joins_only_this_repositorys_card_when_another_member_shares_the_number():
+    """#234: o/a#7 and o/b#7 on one board. The triage sweep reading o/a must
+    see and repair o/a#7's card, never o/b#7's."""
+    def card(item_id, repo, status):
+        return {**_node(item_id, 7, status=status), "content": {
+            "number": 7, "title": "t", "url": f"https://github.com/{repo}/issues/7",
+            "repository": {"nameWithOwner": repo}}}
+
+    brd, gh = _read([card("A7", "o/a", "In progress"), card("B7", "o/b", "Done")],
+                    [_issue(7, state="CLOSED", reason="COMPLETED")])
+    assert brd.items[7].id == "A7"
+    assert brd.repair() == ["#7 closed: board status -> Done"]
+    assert any("i=A7" in a for a in gh.mutations[0])
+
+
+def test_read_gives_a_repository_with_no_card_none_of_another_members_number():
+    brd, gh = _read([_node("B7", 7, status="Ready", repository="o/b")],
+                    [_issue(7)])
+    assert brd.off_board() == [7] and brd.untriaged() == []
+    assert brd.view(7) is None
+    with pytest.raises(ValueError):
+        brd.score(7, 3, 1, "infra")
+    assert gh.mutations == []
+
+
+def test_read_matches_the_repository_case_insensitively():
+    brd = board.read("jesdi/portfolio_eval", "o", 1, run=FakeGh(
+        [_page([_node("OTHER7a", 7, repository="jesdi/other"),
+                _node("OURS7", 7, repository="Jesdi/Portfolio_Eval"),
+                _node("OTHER7b", 7, repository="jesdi/other")])],
+        [_issue(7)]))
+    assert brd.items[7].id == "OURS7"
+
+
+def test_read_joins_a_hidden_item_by_title_beside_another_members_cards():
+    brd, _ = _read([_node("I1", None, title="Private task"),
+                    _node("B10", 10, title="Other", repository="o/b")],
+                   [_issue(9, "Private task"), _issue(10, "Other")])
+    assert brd.items[9].id == "I1" and 10 not in brd.items
+
+
+def test_read_on_a_single_repository_board_maps_every_card():
+    brd, _ = _read([_node("ITEM7", 7), _node("ITEM8", 8)],
+                   [_issue(7), _issue(8)])
+    assert {n: i.id for n, i in brd.items.items()} == {7: "ITEM7", 8: "ITEM8"}
 
 
 def test_untriaged_is_open_issues_without_a_score_or_still_in_inbox():
