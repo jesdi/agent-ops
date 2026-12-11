@@ -270,6 +270,10 @@ class GitHubClient:
         for item in items:
             if item.number == issue and item.repository.lower() == repository.repo.lower():
                 return item.id
+        return self._hidden_item_id(repository, issue, items)
+
+    def _hidden_item_id(self, repository: Repository, issue: int,
+                        items: list[board.Item]) -> str:
         # The project-scope token cannot expand linked issues of a private
         # repo (the item has no number). GitHub syncs linked-item titles
         # to issue titles, so the title — fetched with the stored repo auth —
