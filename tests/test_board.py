@@ -121,6 +121,22 @@ def test_join_skips_a_title_two_issues_share():
     assert board.join(items, [_issue(1, "Dup"), _issue(2, "Dup")]) == {}
 
 
+@pytest.mark.xfail(strict=True, reason="#234: board.read joins on number only")
+def test_read_joins_only_this_repositorys_card_when_another_member_shares_the_number():
+    """#234: o/a#7 and o/b#7 on one board. The triage sweep reading o/a must
+    see and repair o/a#7's card, never o/b#7's."""
+    def card(item_id, repo, status):
+        return {**_node(item_id, 7, status=status), "content": {
+            "number": 7, "title": "t", "url": f"https://github.com/{repo}/issues/7",
+            "repository": {"nameWithOwner": repo}}}
+
+    brd, gh = _read([card("A7", "o/a", "In progress"), card("B7", "o/b", "Done")],
+                    [_issue(7, state="CLOSED", reason="COMPLETED")])
+    assert brd.items[7].id == "A7"
+    assert brd.repair() == ["#7 closed: board status -> Done"]
+    assert any("i=A7" in a for a in gh.mutations[0])
+
+
 def test_untriaged_is_open_issues_without_a_score_or_still_in_inbox():
     brd, _ = _read([
         _node("I1", 1),                                    # never touched

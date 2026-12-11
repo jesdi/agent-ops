@@ -373,6 +373,33 @@ def test_item_id_title_join_ambiguous_duplicate_titles_raises(monkeypatch):
         github.GitHubClient()._item_id(REPOSITORY, 7)
 
 
+@pytest.mark.xfail(strict=True, reason="#234: the item lookup matches on number only")
+def test_claim_moves_this_repositorys_card_when_another_member_shares_the_number(
+        monkeypatch):
+    """#234: one board, two member repositories, both with issue #7, the
+    other repository's card listed first. Claiming portfolio_eval#7 must move
+    portfolio_eval#7's card, not the other one."""
+    other = {**_rank_node(7, repo="jesdi/other", status="Ready"), "id": "OTHER7"}
+    ours = {**_rank_node(7, status="Ready"), "id": "OURS7"}
+    calls = []
+
+    def fake_run(args, cwd=None, env=None):
+        calls.append(args)
+        joined = " ".join(args)
+        if "projectV2(number" in joined:
+            return LIVE
+        if "api graphql" in joined:
+            return json.dumps({"data": {"node": {"items": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [other, ours]}}}})
+        return ""
+
+    monkeypatch.setattr(github, "_run", fake_run)
+    github.GitHubClient().claim(REPOSITORY, github.Candidate(7, "T7", "u7"))
+    edits = [a for a in calls if "item-edit" in a]
+    assert edits and all("OURS7" in a and "OTHER7" not in a for a in edits)
+
+
 def test_run_status_running_is_empty(monkeypatch):
     import dispatcher.github as gh
     monkeypatch.setattr(gh, "_run",
