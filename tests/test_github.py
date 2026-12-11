@@ -380,25 +380,9 @@ def test_claim_moves_this_repositorys_card_when_another_member_shares_the_number
     """#234: one board, two member repositories, both with issue #7, the
     other repository's card listed first. Claiming portfolio_eval#7 must move
     portfolio_eval#7's card, not the other one."""
-    other = {**_rank_node(7, repo="jesdi/other", status="Ready"), "id": "OTHER7"}
-    ours = {**_rank_node(7, status="Ready"), "id": "OURS7"}
-    calls = []
-
-    def fake_run(args, cwd=None, env=None):
-        calls.append(args)
-        joined = " ".join(args)
-        if "projectV2(number" in joined:
-            return LIVE
-        if "api graphql" in joined:
-            return json.dumps({"data": {"node": {"items": {
-                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                "nodes": [other, ours]}}}})
-        return ""
-
-    monkeypatch.setattr(github, "_run", fake_run)
+    calls = _shared_board(monkeypatch, _card("OTHER7", "jesdi/other"), _card("OURS7"))
     github.GitHubClient().claim(REPOSITORY, github.Candidate(7, "T7", "u7"))
-    edits = [a for a in calls if "item-edit" in a]
-    assert edits and all("OURS7" in a and "OTHER7" not in a for a in edits)
+    assert _edited_ids(calls) and set(_edited_ids(calls)) == {"OURS7"}
 
 
 OTHER = dc_replace(REPOSITORY, name="other", repo="jesdi/other", github_id=2,
@@ -468,7 +452,7 @@ def test_item_id_joins_a_hidden_item_when_only_another_members_number_is_visible
 def test_item_id_without_a_card_for_this_repository_raises_and_claim_edits_nothing(
         monkeypatch):
     calls = _shared_board(monkeypatch, _card("OTHER7", "jesdi/other"))
-    with pytest.raises(LookupError, match=r"#7.*portfolio_eval|portfolio_eval.*#7"):
+    with pytest.raises(LookupError, match=r"#7 .*project 1 .*0 items match"):
         github.GitHubClient()._item_id(REPOSITORY, 7)
     with pytest.raises(LookupError):
         github.GitHubClient().claim(REPOSITORY, github.Candidate(7, "T7", "u7"))
@@ -934,11 +918,11 @@ def test_item_lookup_never_lists_the_whole_board_with_item_list(monkeypatch):
         if "projectV2(number" in joined:
             return LIVE
         if "api graphql" in joined:
-            return _board(("ITEM7", 7))
+            return _board(("ITEM7", 7), ("ITEM8", 8))
         return ""
 
     monkeypatch.setattr(github, "_run", fake_run)
-    assert github.GitHubClient()._item_id(REPOSITORY, 7) == "ITEM7"
+    assert github.GitHubClient()._item_id(REPOSITORY, 8) == "ITEM8"
     assert not any("item-list" in a for a in calls)
     query = next(a for a in calls if a[:3] == ["gh", "api", "graphql"]
                  and not any("projectV2(number" in x for x in a))
