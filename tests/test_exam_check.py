@@ -120,12 +120,12 @@ def test_a_graded_attempt_earns_its_stars_and_xp_once(box):
     body = opened(box)
     final = graded_once(box, body)   # 6 / 6, no help
     res = result_of(final, body["attempt"])
-    assert (res["stars"], res["xp"]) == (3, 70)
-    assert final["stats"]["xp"] == 70
+    assert (res["stars"], res["xp"]) == (3, 60)
+    assert final["stats"]["xp"] == 60
     box.work()
     box.request()
     box.work()
-    assert box.read().json()["stats"]["xp"] == 70
+    assert box.read().json()["stats"]["xp"] == 60
 
 
 def test_the_stats_live_outside_every_exam(box):
@@ -136,19 +136,25 @@ def test_the_stats_live_outside_every_exam(box):
     assert [e["pr"] for e in exams.listing(state)] == [240]
 
 
-def result(score, max_, passed):
-    return {"passed": passed, "score": score, "max": max_, "questions": []}
+def result(points, passed):
+    """A scored attempt with one question per entry of `points`; None marks a bypassed one."""
+    qs = [{"id": f"q{i}", "help": "bypassed"} if p is None else {"id": f"q{i}", "points": p}
+          for i, p in enumerate(points)]
+    counted = [p for p in points if p is not None]
+    return {"passed": passed, "score": sum(counted), "max": len(counted), "questions": qs}
 
 
-@pytest.mark.parametrize("res, tipped, stars, xp", [
-    (result(6, 6, True), False, 3, 70),
-    (result(5, 6, True), False, 2, 60),
-    (result(4, 6, True), True, 1, 40),
-    (result(3, 6, False), False, 0, 30),
-    (result(2.5, 4, False), False, 0, 25),
+@pytest.mark.parametrize("res, stars, xp", [
+    (result([1] * 6, True), 3, 60),
+    (result([1] * 5 + [0], True), 2, 50),
+    (result([1] * 4 + [0] * 2, True), 1, 40),
+    (result([1, 1, 0, 0, 0], False), 0, 20),
+    (result([1, 0.5, 0.5, 0], False), 0, 10),   # a partial earns no XP
+    (result([1, 1, None], True), 3, 20),         # a bypassed question earns none
+    (result([0, 0], False), 0, 0),
 ])
-def test_the_reward_formula(res, tipped, stars, xp):
-    assert exam_stats.reward(res, tipped) == {"stars": stars, "xp": xp}
+def test_xp_is_earned_only_by_a_question_answered_right(res, stars, xp):
+    assert exam_stats.reward(res) == {"stars": stars, "xp": xp}
 
 
 def test_an_award_counts_once_per_key(tmp_path):
@@ -156,9 +162,3 @@ def test_an_award_counts_once_per_key(tmp_path):
     exam_stats.award(tmp_path, "a#1@x/1", 30)
     exam_stats.award(tmp_path, "a#1@x/2", 5)
     assert exam_stats.served(tmp_path) == {"streak": 0, "best": 0, "xp": 35}
-
-
-def test_only_a_tip_finished_while_open_counts_as_tipped():
-    turn = lambda kind, status="done", after=False: {"kind": kind, "status": status, "after_submit": after}
-    assert not exam_threads.tipped([turn("question"), turn("general"), turn("tip", "failed"), turn("tip", after=True)])
-    assert exam_threads.tipped([turn("question"), turn("tip")])

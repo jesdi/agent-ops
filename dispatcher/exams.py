@@ -129,13 +129,8 @@ def view(state_dir: str | Path, repo: str, pr: int) -> dict | None:
         return {**doc, "tip_cap": exam_threads.TIPS, "stats": exam_stats.served(state_dir),
                 "exam": _attempt(state_dir, doc, doc["attempt"]) if doc["state"] == ExamState.OPEN else None,
                 "attempts": [{"attempt": n, **_attempt(state_dir, doc, n),
-                              "result": result and {**result, **_reward(state_dir, doc, n, result)}}
+                              "result": result and {**result, **exam_stats.reward(result)}}
                              for n, result in _submitted(doc)]}
-
-
-def _reward(state_dir, doc: dict, n: int, result: dict) -> dict:
-    """The stars and XP attempt `n` earned with `result`; a tip it took loses the bonus."""
-    return exam_stats.reward(result, exam_threads.tipped(exam_threads.turns(attempt_dir(state_dir, doc["repo"], doc["pr"], n))))
 
 
 def _submitted(doc: dict) -> list[tuple[int, dict | None]]:
@@ -592,7 +587,7 @@ def _graded(cfg, attempt_dir: Path, scored: dict, diff: str, io):
         # the key names this attempt's own exam, so a regenerated attempt of the same number still earns
         exam_key = hashlib.sha256((attempt_dir / "exam.json").read_bytes()).hexdigest()[:16]
         exam_stats.award(cfg.state_dir, f"{cur['repo']}#{cur['pr']}/{cur['attempt']}/{exam_key}",
-                         exam_stats.reward(scored, exam_threads.tipped(exam_threads.turns(attempt_dir)))["xp"])
+                         exam_stats.reward(scored)["xp"])
         if scored["passed"]:
             (d / "passed.diff").write_text(diff)
             cur["state"] = ExamState.PASSED

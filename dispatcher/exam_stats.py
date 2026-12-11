@@ -4,7 +4,7 @@ deleted when an exam ends, and outside their `*/*/*/state.json` glob. Callers ho
 
 The reward of a graded attempt, in this one place:
 - stars: 0 unless passed; then 3 at 100%, 2 at 80% or more, else 1.
-- XP: 10 per point scored, plus 10 for a pass that took no tip (chat and bypass keep the bonus)."""
+- XP: 10 per question answered right; a wrong, partial or bypassed answer earns none."""
 from __future__ import annotations
 
 import json
@@ -12,8 +12,7 @@ from pathlib import Path
 
 from dispatcher.state import write_json_atomic
 
-XP_PER_POINT = 10
-UNAIDED_BONUS = 10   # a pass with no tip
+XP_PER_RIGHT = 10
 KEPT_AWARDS = 500   # ponytail: the newest award keys only; a retry comes long before 500 later grades
 
 
@@ -58,7 +57,7 @@ def stars(result: dict) -> int:
     return 3 if ratio >= 1 else 2 if ratio >= 0.8 else 1
 
 
-def reward(result: dict, tipped: bool) -> dict:
-    """The stars and XP a scored attempt earns; `tipped` when it took a tip."""
-    bonus = UNAIDED_BONUS if result["passed"] and not tipped else 0
-    return {"stars": stars(result), "xp": round(result["score"] * XP_PER_POINT) + bonus}
+def reward(result: dict) -> dict:
+    """The stars and XP a scored attempt earns."""
+    right = sum(1 for q in result["questions"] if q.get("points") == 1)
+    return {"stars": stars(result), "xp": right * XP_PER_RIGHT}

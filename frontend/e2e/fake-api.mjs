@@ -109,7 +109,7 @@ function submitExam() {
   e.attempts = [{ attempt: 1, general: e.general, questions: e.questions.map((q) => ({ ...q, tips_left: null })), chat: true, result: null }]
   e.state = 'grading'
   setTimeout(() => {
-    const xp = bypassed ? 10 : 15
+    const xp = 10   // one question right either way: a partial or a bypass earns none
     e.attempts[0].result = { passed: bypassed, score: bypassed ? 1 : 1.5, max: bypassed ? 1 : 2, stars: bypassed ? 3 : 0, xp, questions }
     e.stats.xp += xp
     e.state = bypassed ? 'passed' : 'generating'
