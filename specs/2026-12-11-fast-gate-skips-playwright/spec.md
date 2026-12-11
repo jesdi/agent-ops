@@ -38,6 +38,11 @@
 - **When** `pnpm lint`, `pnpm typecheck`, pytest or vitest fails
 - **Then** the gate exits non-zero at that call (the `pnpm build` and `playwright` failure cases no longer exist)
 
+### Scenario: README documents the skip
+- **Given** the README paragraph describing `make fast`
+- **When** a reader looks up what `make fast` does with Playwright e2e specs
+- **Then** the paragraph says e2e specs are skipped and run only by `make gate` and CI
+
 ## Out of scope
 
 `make gate`, CI, `pnpm test:e2e` and any opt-in to run Playwright from `make fast`. The tests in `tests/test_fast_gate.py` that expect `pnpm build` and `playwright` calls are replaced by the scenarios above.
