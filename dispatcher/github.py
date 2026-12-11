@@ -281,7 +281,7 @@ class GitHubClient:
                    if item.number is None and item.title == title]
         if len(matches) == 1:
             return matches[0]
-        raise LookupError(f"issue #{issue} of {repository.repo} not on project {repository.project.name}"
+        raise LookupError(f"issue #{issue} of {repository.repo} not on project {repository.project.board.number}"
                           f" (title join: {len(matches)} items match {title!r})")
 
     def issue_view(self, repo: str, number: int) -> dict:

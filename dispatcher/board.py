@@ -145,9 +145,11 @@ def cards(items: list[Item], issues: list[dict]) -> dict[tuple[str, int], Item]:
 
 
 def join(items: list[Item], issues: list[dict]) -> dict[int, Item]:
-    """issue number -> its board item. `issues` rows carry number + title.
-    An item without a number joins by title; a title shared by two issues or
-    two items is ambiguous and joins nothing."""
+    """issue number -> its board item. `issues` rows carry number + title, and
+    `items` holds one repository's visible items (plus hidden ones): numbers
+    are not unique across a shared board. An item without a number joins by
+    title; a title shared by two issues or two items is ambiguous and joins
+    nothing."""
     joined = {item.number: item for item in items if item.number is not None}
     numbers = _unique((row.get("title") or "", row["number"]) for row in issues)
     untitled = _unique((i.title, i) for i in items if i.number is None)
