@@ -104,8 +104,20 @@ def test_a_closed_or_done_blocker_is_satisfied_and_any_other_is_not():
     assert _order(ranking.rank(items, issues)) == [(1, False)]
 
 
-def test_a_blocker_off_the_board_is_a_dropped_edge():
-    rows = _rank([_item_(1)], [_issue(1, body="Blocked by: #999, #5"), _issue(5)])
+def test_an_open_blocker_blocks_without_a_card_the_token_can_read():
+    """The edge is in the blocked issue's body and the blocker's state in its
+    issue, so a hidden or missing card never lets a blocked issue through."""
+    blank = dc_replace(_redacted(""), status=None, kind="REDACTED")
+    issues = [_issue(1, body="Blocked by: #5"), _issue(5)]
+    assert _order(ranking.rank([_item_(1), blank], issues)) == [(1, True)]
+    assert _order(ranking.rank([_item_(1)], issues)) == [(1, True)]
+    issues[1]["state"] = "CLOSED"
+    assert _order(ranking.rank([_item_(1), blank], issues)) == [(1, False)]
+
+
+def test_a_blocker_that_is_no_issue_of_the_repository_is_a_dropped_edge():
+    rows = _rank([_item_(1)], [_issue(1, body="Blocked by: #999, #5"),
+                               _issue(5, repository="jesdi/beta")])
     assert _order(rows) == [(1, False)]
 
 
