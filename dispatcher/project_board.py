@@ -96,22 +96,27 @@ def sync(s: Survey, repos: list[str], tracks, gh: Credentials) -> Synced:
     try:
         carded = board.card_open_issues(s.fields, s.items, s.issues, gh.board)
         errors = [f"card {e}" for e in carded.errors]
-    except board.BoardError as e:    # no Inbox: nothing was written
+    except board.BoardError as e:    # no Inbox, or unidentifiable cards: nothing was written
         carded, errors = board.Carded([], []), [f"cards: {e}"]
     made = []
     for repo in repos:
-        try:
-            wanted = labels.missing(repo, tracks, gh.repo(repo))
-        except subprocess.SubprocessError as e:
-            errors.append(f"{repo} labels: {_reason(e)}")
-            continue
-        for label in wanted:
-            try:
-                labels.create(repo, label, gh.repo(repo))
-                made.append(f"{repo}: label {label[0]}")
-            except subprocess.SubprocessError as e:
-                errors.append(f"{repo} label {label[0]}: {_reason(e)}")
+        _sync_labels(repo, tracks, gh.repo(repo), made, errors)
     return Synced(carded, made, errors)
+
+
+def _sync_labels(repo: str, tracks, gh: board.Gh, made: list[str], errors: list[str]) -> None:
+    """The labels `repo` lacks; each one created goes in `made`, each failure in `errors`."""
+    try:
+        wanted = labels.missing(repo, tracks, gh)
+    except subprocess.SubprocessError as e:
+        errors.append(f"{repo} labels: {_reason(e)}")
+        return
+    for label in wanted:
+        try:
+            labels.create(repo, label, gh)
+            made.append(f"{repo}: label {label[0]}")
+        except subprocess.SubprocessError as e:
+            errors.append(f"{repo} label {label[0]}: {_reason(e)}")
 
 
 def _reason(e: Exception) -> str:

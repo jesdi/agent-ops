@@ -270,3 +270,14 @@ def test_closed_issues_reads_every_page_of_not_reproduced_issues():
                       "labels": ["not-reproduced"], "state_reason": "NOT_PLANNED",
                       "closed_at": "2026-12-01T10:00:00Z"}
     assert "--paginate" in calls[0] and "owner=acme" in calls[0] and "name=app" in calls[0]
+
+
+def test_no_card_is_added_to_a_board_with_cards_it_cannot_identify():
+    """Their issues look uncarded: every pass tried to add each one again."""
+    writes = []
+    items = [board.Item("I1", None, "", None, None, None, None, kind="REDACTED")]
+    issues = [{**_issue(1, "Carded"), "repository": "jesdi/secret", "id": "N1",
+               "url": "u/1", "state": "OPEN"}]
+    with pytest.raises(board.BoardError, match="1 of 1 cards"):
+        board.card_open_issues(None, items, issues, writes.append)
+    assert writes == []
