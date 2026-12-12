@@ -171,8 +171,10 @@ class GitHubClient:
         `repositories` being its members in config order: one board read with
         the project token and one issue read per member with the stored auth.
         Each row is tagged `repository` with the member its issue `url` names;
-        a row of any other repository is dropped."""
+        a row of any other repository is dropped. A BoardError when the token
+        can't identify some card (board.require_identifiable)."""
         items = self._board_items(repositories[0])
+        board.require_identifiable(items)
         issues = [issue for r in repositories for issue in self._issues(r)]
         members = {r.repo.lower(): r.name for r in repositories}
         rows = []

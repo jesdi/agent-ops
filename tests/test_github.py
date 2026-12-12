@@ -139,6 +139,31 @@ def test_rank_rows_maps_rows_to_members_by_url(monkeypatch):
                      "name=Factorial"]
 
 
+def _hidden(node, title):
+    """`node` as GitHub answers it to a token that can't see its repository."""
+    return {**node, "type": "REDACTED", "content": None,
+            "title": {"text": title} if title else None}
+
+
+def test_rank_rows_refuses_a_board_with_cards_it_cannot_identify(monkeypatch):
+    """GitHub blanked hidden cards' fields in stages (2026-12-09..11). Dropping
+    them empties the queue silently, and loses a Blocked-by edge, so even one
+    such card is an unreadable board."""
+    nodes = [_rank_node(7), _hidden(_rank_node(8), "")]
+    monkeypatch.setattr(github, "_run", _ranking_gh(
+        nodes, {"jesdi/portfolio_eval": [_issue_node(7), _issue_node(8)]}))
+    for read in (github.GitHubClient().rank_rows, github.GitHubClient().candidates):
+        with pytest.raises(BoardError, match="1 of 2 cards"):
+            read([REPOSITORY])
+
+
+def test_rank_rows_still_joins_a_hidden_card_that_keeps_its_title(monkeypatch):
+    monkeypatch.setattr(github, "_run", _ranking_gh(
+        [_hidden(_rank_node(7), "T7")],
+        {"jesdi/portfolio_eval": [{**_issue_node(7), "url": f"{ISSUES}/7"}]}))
+    assert [r["number"] for r in github.GitHubClient().rank_rows([REPOSITORY])] == [7]
+
+
 def test_rank_rows_reads_every_issue_page(monkeypatch):
     nodes = [_rank_node(7, impact=1, effort=1), _rank_node(8, impact=2, effort=1)]
     issues = {"jesdi/portfolio_eval": [[_issue_node(7, ["a"])], [_issue_node(8, ["b"])]]}

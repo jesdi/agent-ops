@@ -96,7 +96,7 @@ def sync(s: Survey, repos: list[str], tracks, gh: Credentials) -> Synced:
     try:
         carded = board.card_open_issues(s.fields, s.items, s.issues, gh.board)
         errors = [f"card {e}" for e in carded.errors]
-    except board.BoardError as e:    # no Inbox: nothing was written
+    except board.BoardError as e:    # no Inbox, or unidentifiable cards: nothing was written
         carded, errors = board.Carded([], []), [f"cards: {e}"]
     made = []
     for repo in repos:

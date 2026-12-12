@@ -110,6 +110,15 @@ def fetch_items(project_id: str, gh: Callable[[list[str]], str]) -> list[Item]:
         cursor = page["pageInfo"]["endCursor"]
 
 
+def require_identifiable(items: list[Item]) -> None:
+    """BoardError when the token gets a card with neither its issue nor its
+    title: nothing joins it, so its issue would read as not on the board."""
+    blank = sum(i.kind == "REDACTED" and not i.title for i in items)
+    if blank:
+        raise BoardError(f"{blank} of {len(items)} cards are hidden from the board token, "
+                         "titles included: it needs read access to their repositories")
+
+
 def _unique(pairs) -> dict:
     """key -> value for the keys that occur exactly once."""
     seen: dict = {}
@@ -449,6 +458,7 @@ def card_open_issues(f: Fields, items: list[Item], issues: list[dict], gh: Gh) -
     so a board without it gets no card left without a Status. A card with a
     Status keeps it, so triage is never reset (#230 D6, D7). Adding is by
     node id, so equal numbers in two repositories never collide (S57)."""
+    require_identifiable(items)
     due = _due(items, issues)
     if not due:
         return Carded([], [])
