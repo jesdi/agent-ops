@@ -4,9 +4,10 @@ repositories' issues. Pure: the GitHub reads live in github.py.
 The rules are the backlog skill's rank.py (0.1.8), which the dispatcher used
 to run as a project's `rank_cmd`: score = Impact / Effort, the Boost band
 first, `Blocked by: #n` edges, and rows ordered available, blocked, then in
-progress, with closed and Done issues dropped. One deliberate difference:
+progress, with closed and Done issues dropped. Two deliberate differences:
 issues are keyed by repository and number, so on a board holding several
-repositories an issue joins its own repository's body, labels and blockers."""
+repositories an issue joins its own repository's body, labels and blockers;
+and an open blocker blocks even when no card the token can read carries it."""
 from __future__ import annotations
 
 import re
@@ -69,20 +70,27 @@ def _done(issue: dict) -> bool:
     return issue["state"] == "CLOSED" or issue["status"] == "Done"
 
 
-def _blocked(issue: dict, by_key: dict) -> bool:
-    """A blocker counts only while it is on the board and not done; a
-    reference to anything else is a dropped edge."""
+def _unfinished(merged: list[dict], issues: list[dict]) -> set[tuple]:
+    """The keys of the issues that still block: open, and not Done on a card.
+    An open issue without a readable card counts: the card may be hidden."""
+    done = {i["key"] for i in merged if _done(i)}
+    still_open = {(i["repository"].lower(), i["number"]) for i in issues
+                  if i["state"].upper() == "OPEN"}
+    return (still_open | {i["key"] for i in merged}) - done
+
+
+def _blocked(issue: dict, unfinished: set[tuple]) -> bool:
+    """A reference to no issue of the repository is a dropped edge."""
     repo = issue["key"][0]
-    return any(not _done(by_key[(repo, n)])
-               for n in blocked_by(issue["body"]) if (repo, n) in by_key)
+    return any((repo, n) in unfinished for n in blocked_by(issue["body"]))
 
 
-def _bucket(issue: dict, by_key: dict) -> str | None:
+def _bucket(issue: dict, unfinished: set[tuple]) -> str | None:
     if _done(issue):
         return None
     if issue["status"] == "In progress":
         return "in_progress"
-    return "blocked" if _blocked(issue, by_key) else "available"
+    return "blocked" if _blocked(issue, unfinished) else "available"
 
 
 def rank(items: list[Item], issues: list[dict]) -> list[dict]:
@@ -92,11 +100,11 @@ def rank(items: list[Item], issues: list[dict]) -> list[dict]:
     label names; a row is {number, title, url, status, labels, blocked,
     score, boost}."""
     merged = _merge(items, issues)
-    by_key = {i["key"]: i for i in merged}
+    unfinished = _unfinished(merged, issues)
     buckets: dict[str | None, list[dict]] = {
         "available": [], "blocked": [], "in_progress": [], None: []}
     for issue in merged:
-        buckets[_bucket(issue, by_key)].append(issue)
+        buckets[_bucket(issue, unfinished)].append(issue)
     by_number = itemgetter("number")
     return ([_row(i, False) for i in sorted(buckets["available"], key=_sort_key)]
             + [_row(i, True) for i in sorted(buckets["blocked"], key=by_number)]

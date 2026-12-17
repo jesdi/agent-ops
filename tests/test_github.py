@@ -139,6 +139,44 @@ def test_rank_rows_maps_rows_to_members_by_url(monkeypatch):
                      "name=Factorial"]
 
 
+def _hidden(node, title):
+    """`node` as GitHub answers it to a token that can't see its repository."""
+    return {**node, "type": "REDACTED", "content": None,
+            "title": {"text": title} if title else None}
+
+
+def test_rank_rows_refuses_a_board_whose_every_card_is_hidden(monkeypatch):
+    """GitHub blanked hidden cards' fields in stages (2026-12-09..11); with
+    none left to read, the queue must not pass for an empty one. A draft is
+    no issue, so it doesn't make the board readable."""
+    draft = {**_hidden(_rank_node(9), "a note"), "type": "DRAFT_ISSUE"}
+    nodes = [_hidden(_rank_node(7), ""), _hidden(_rank_node(8), ""), draft]
+    monkeypatch.setattr(github, "_run", _ranking_gh(
+        nodes, {"jesdi/portfolio_eval": [_issue_node(7), _issue_node(8)]}))
+    for read in (github.GitHubClient().rank_rows, github.GitHubClient().candidates):
+        with pytest.raises(BoardError, match="2 of 3 cards"):
+            read([REPOSITORY])
+
+
+def test_candidates_skip_an_issue_whose_open_blocker_is_hidden(monkeypatch):
+    """One hidden card doesn't stop the project, nor free what it blocks."""
+    url = {n: f"{ISSUES}/{n}" for n in (7, 8, 9)}
+    issues = [{**_issue_node(7, ["auto"]), "url": url[7]},
+              {**_issue_node(8, ["auto"], body="Blocked by: #7"), "url": url[8]},
+              {**_issue_node(9, ["auto"]), "url": url[9]}]
+    monkeypatch.setattr(github, "_run", _ranking_gh(
+        [_hidden(_rank_node(7), ""), _rank_node(8), _rank_node(9)],
+        {"jesdi/portfolio_eval": issues}))
+    assert [c.number for c in github.GitHubClient().candidates([REPOSITORY])] == [9]
+
+
+def test_rank_rows_still_joins_a_hidden_card_that_keeps_its_title(monkeypatch):
+    monkeypatch.setattr(github, "_run", _ranking_gh(
+        [_hidden(_rank_node(7), "T7")],
+        {"jesdi/portfolio_eval": [{**_issue_node(7), "url": f"{ISSUES}/7"}]}))
+    assert [r["number"] for r in github.GitHubClient().rank_rows([REPOSITORY])] == [7]
+
+
 def test_rank_rows_reads_every_issue_page(monkeypatch):
     nodes = [_rank_node(7, impact=1, effort=1), _rank_node(8, impact=2, effort=1)]
     issues = {"jesdi/portfolio_eval": [[_issue_node(7, ["a"])], [_issue_node(8, ["b"])]]}
