@@ -1,7 +1,7 @@
 # Onboarding console: operator provenance reads as a sentence — Spec
 
-Fixes issue #267. The wording "Entered by you" is the issue's own example and is the settled
-text. The backend keeps sending `"you"` as the source of an operator-supplied value; the
+Fixes issue #267. The wording "Entered by you" is the issue's own example ("for example
+\"Entered by you\""), adopted as the text; the committed reproduction test asserts it. The backend keeps sending `"you"` as the source of an operator-supplied value; the
 console translates it at render time in the one shared renderer (`Source`,
 `frontend/src/components/onboarding/InspectionFields.tsx`), so every caller — command fields,
 the board field, service selection, and the proposal review — is fixed in one place.
@@ -60,6 +60,15 @@ the board field, service selection, and the proposal review — is fixed in one 
 - **When** the operator opens the proposal review
 - **Then** the board's provenance line reads `Entered by you`, not `you`
 
+### Scenario: typed board wins over a stale detected board source in review (R2)
+
+- **Given** an onboarding whose request board is `{owner: "example", number: 4}` and whose
+  `inspection.repositories` holds one complete report whose `board` source is
+  `rule: .backlog/project-meta.json` (a report from before the operator typed the board)
+- **When** the operator opens the proposal review
+- **Then** the board's provenance line reads `Entered by you`, not
+  `rule: .backlog/project-meta.json`
+
 ### Scenario: typed board in the form (R1)
 
 - **Given** the operator is on `/onboarding/new`
@@ -106,6 +115,9 @@ the board field, service selection, and the proposal review — is fixed in one 
 - **When** the operator opens the proposal review
 - **Then** it shows `New board: analytics Backlog` with no `Entered by you`,
   `Not inspected yet` or other provenance line under it
+- **And** on `/onboarding/new` with Create a new board checked for project `analytics`, the form
+  shows `New board: analytics Backlog, owned by the first repository’s owner.` and no
+  provenance line under the board field
 
 ### Scenario: gate green (R5)
 
