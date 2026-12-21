@@ -24,7 +24,7 @@ def test_runner(path: Path) -> str | None:
 
 
 def selected_tests(selections: list[str]) -> dict[str, list[str]]:
-    selected: dict[str, list[str]] = {"pytest": [], "vitest": [], "playwright": []}
+    selected: dict[str, list[str]] = {"pytest": [], "vitest": []}
     for selection in selections:
         filename, separator, node = selection.partition("::")
         path = Path(filename)
@@ -38,6 +38,9 @@ def selected_tests(selections: list[str]) -> dict[str, list[str]]:
             raise ValueError(f"invalid pytest node ID: {selection}")
         if runner is None:
             print(f"fast gate: skipping fixture/support file {path}", flush=True)
+            continue
+        if runner == "playwright":
+            print(f"fast gate: skipping {path}; Playwright runs in make gate/CI", flush=True)
             continue
         argument = str(path) + (separator + node if separator else "")
         if argument not in selected[runner]:
@@ -62,13 +65,6 @@ def check(selected: dict[str, list[str]]) -> None:
         files = [str(Path(path).relative_to("frontend")) for path in selected["vitest"]]
         run(["pnpm", "exec", "vitest", "run", "--config", "vitest.fast.config.ts"],
             frontend=True, env={**os.environ, "FAST_GATE_VITEST_FILES": json.dumps(files)})
-    if selected["playwright"]:
-        # Playwright's positional arguments are regexes, not literal file names.
-        filters = ["^" + re.escape(str(ROOT / path)) + "$"
-                   for path in selected["playwright"]]
-        run(["pnpm", "build"], frontend=True)
-        for pattern in filters:
-            run(["pnpm", "exec", "playwright", "test", pattern], frontend=True)
 
 
 def main() -> int:
