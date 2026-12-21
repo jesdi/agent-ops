@@ -87,7 +87,7 @@ def test_mixed_selection_routes_only_selected_tests_and_skips_fixtures(gate):
         ["pnpm", ["exec", "vitest", "run", "--config", "vitest.fast.config.ts"]],
     ]
     assert json.loads(gate.calls[3][2]) == ["src/a.test.ts"]
-    assert "skipping" in result.stdout and "frontend/e2e/a.spec.ts" in result.stdout
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/a.spec.ts; it runs in make gate/CI" in result.stdout
 
 
 def test_explicit_tests_override_locked_selection(gate):
@@ -142,9 +142,8 @@ def test_e2e_spec_alone_is_skipped_like_an_empty_selection(gate):
     result = gate.run("frontend/e2e/a.spec.ts")
     assert result.returncode == 0, result.stderr
     assert [call[:2] for call in gate.calls] == [["pnpm", ["lint"]], ["pnpm", ["typecheck"]]]
-    out = result.stdout.lower()
-    assert "skipping" in out and "frontend/e2e/a.spec.ts" in out
-    assert "no tests selected" in out
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/a.spec.ts; it runs in make gate/CI" in result.stdout
+    assert "no tests selected" in result.stdout.lower()
 
 
 def test_several_e2e_specs_are_all_skipped_and_pytest_runs_alone(gate):
@@ -156,14 +155,14 @@ def test_several_e2e_specs_are_all_skipped_and_pytest_runs_alone(gate):
     assert [call[:2] for call in gate.calls[2:]] == [
         ["uv", ["run", "--locked", "python", "-m", "pytest", "-q", "tests/test_a.py"]]]
     assert len(gate.calls) == 3
-    for path in files[1:]:
-        assert path in result.stdout
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/a.spec.ts;" in result.stdout
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/b.spec.ts;" in result.stdout
 
 
 def test_missing_e2e_spec_fails_before_any_check(gate):
     result = gate.run("frontend/e2e/missing.spec.ts")
     assert result.returncode != 0
-    assert "fast gate:" in result.stderr.lower()
+    assert "missing file" in result.stderr.lower()
     assert gate.calls == []
 
 

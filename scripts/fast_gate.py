@@ -8,6 +8,9 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Valid selections the fast gate does not run, by test_runner result.
+SKIPPED = {None: "fixture/support file {}",
+           "playwright": "Playwright e2e spec {}; it runs in make gate/CI"}
 
 
 def test_runner(path: Path) -> str | None:
@@ -36,11 +39,8 @@ def selected_tests(selections: list[str]) -> dict[str, list[str]]:
         runner = test_runner(path)
         if separator and (runner != "pytest" or not node):
             raise ValueError(f"invalid pytest node ID: {selection}")
-        if runner is None:
-            print(f"fast gate: skipping fixture/support file {path}", flush=True)
-            continue
-        if runner == "playwright":
-            print(f"fast gate: skipping {path}; Playwright runs in make gate/CI", flush=True)
+        if runner in SKIPPED:
+            print("fast gate: skipping " + SKIPPED[runner].format(path), flush=True)
             continue
         argument = str(path) + (separator + node if separator else "")
         if argument not in selected[runner]:
