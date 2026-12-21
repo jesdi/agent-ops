@@ -154,6 +154,7 @@ def test_a_failed_reset_stops_spec_and_reports_it(tmp_path, monkeypatch):
     assert (b.wt / JUNK).exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the 0o555 that makes git clean fail")
 def test_a_failed_clean_stops_spec_and_reports_it(tmp_path, monkeypatch):
     b = box(tmp_path, monkeypatch)
     b.mess()

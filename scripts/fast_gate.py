@@ -8,6 +8,9 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Valid selections the fast gate does not run, by test_runner result.
+SKIPPED = {None: "fixture/support file {}",
+           "playwright": "Playwright e2e spec {}; it runs in make gate/CI"}
 
 
 def test_runner(path: Path) -> str | None:
@@ -24,7 +27,7 @@ def test_runner(path: Path) -> str | None:
 
 
 def selected_tests(selections: list[str]) -> dict[str, list[str]]:
-    selected: dict[str, list[str]] = {"pytest": [], "vitest": [], "playwright": []}
+    selected: dict[str, list[str]] = {"pytest": [], "vitest": []}
     for selection in selections:
         filename, separator, node = selection.partition("::")
         path = Path(filename)
@@ -36,8 +39,8 @@ def selected_tests(selections: list[str]) -> dict[str, list[str]]:
         runner = test_runner(path)
         if separator and (runner != "pytest" or not node):
             raise ValueError(f"invalid pytest node ID: {selection}")
-        if runner is None:
-            print(f"fast gate: skipping fixture/support file {path}", flush=True)
+        if runner in SKIPPED:
+            print("fast gate: skipping " + SKIPPED[runner].format(path), flush=True)
             continue
         argument = str(path) + (separator + node if separator else "")
         if argument not in selected[runner]:
@@ -62,13 +65,6 @@ def check(selected: dict[str, list[str]]) -> None:
         files = [str(Path(path).relative_to("frontend")) for path in selected["vitest"]]
         run(["pnpm", "exec", "vitest", "run", "--config", "vitest.fast.config.ts"],
             frontend=True, env={**os.environ, "FAST_GATE_VITEST_FILES": json.dumps(files)})
-    if selected["playwright"]:
-        # Playwright's positional arguments are regexes, not literal file names.
-        filters = ["^" + re.escape(str(ROOT / path)) + "$"
-                   for path in selected["playwright"]]
-        run(["pnpm", "build"], frontend=True)
-        for pattern in filters:
-            run(["pnpm", "exec", "playwright", "test", pattern], frontend=True)
 
 
 def main() -> int:

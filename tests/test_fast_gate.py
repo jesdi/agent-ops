@@ -85,10 +85,9 @@ def test_mixed_selection_routes_only_selected_tests_and_skips_fixtures(gate):
         ["pnpm", ["lint"]], ["pnpm", ["typecheck"]],
         ["uv", ["run", "--locked", "python", "-m", "pytest", "-q", "tests/test_alpha.py::test_one"]],
         ["pnpm", ["exec", "vitest", "run", "--config", "vitest.fast.config.ts"]],
-        ["pnpm", ["build"]],
-        ["pnpm", ["exec", "playwright", "test", "^" + re.escape(str(gate.root / "frontend/e2e/a.spec.ts")) + "$"]],
     ]
     assert json.loads(gate.calls[3][2]) == ["src/a.test.ts"]
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/a.spec.ts; it runs in make gate/CI" in result.stdout
 
 
 def test_explicit_tests_override_locked_selection(gate):
@@ -138,32 +137,53 @@ def test_paths_are_literal_arguments_and_duplicates_run_once(gate, override):
     assert len(gate.calls) == 3
 
 
-def test_each_python_and_browser_selection_runs_separately_to_detect_no_tests(gate):
-    files = ("tests/test_a.py", "tests/test_b.py", "frontend/e2e/a.spec.ts", "frontend/e2e/b.spec.ts")
+def test_e2e_spec_alone_is_skipped_like_an_empty_selection(gate):
+    gate.file("frontend/e2e/a.spec.ts")
+    result = gate.run("frontend/e2e/a.spec.ts")
+    assert result.returncode == 0, result.stderr
+    assert [call[:2] for call in gate.calls] == [["pnpm", ["lint"]], ["pnpm", ["typecheck"]]]
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/a.spec.ts; it runs in make gate/CI" in result.stdout
+    assert "no tests selected" in result.stdout.lower()
+
+
+def test_several_e2e_specs_are_all_skipped_and_pytest_runs_alone(gate):
+    files = ("tests/test_a.py", "frontend/e2e/a.spec.ts", "frontend/e2e/b.spec.ts")
     for path in files:
         gate.file(path)
     result = gate.run(" ".join(files))
     assert result.returncode == 0, result.stderr
-    assert [call[1][-1] for call in gate.calls if call[0] == "uv"] == list(files[:2])
-    assert [call[1][-1] for call in gate.calls if call[1][:3] == ["exec", "playwright", "test"]] == [
-        "^" + re.escape(str(gate.root / path)) + "$" for path in files[2:]
-    ]
+    assert [call[:2] for call in gate.calls[2:]] == [
+        ["uv", ["run", "--locked", "python", "-m", "pytest", "-q", "tests/test_a.py"]]]
+    assert len(gate.calls) == 3
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/a.spec.ts;" in result.stdout
+    assert "fast gate: skipping Playwright e2e spec frontend/e2e/b.spec.ts;" in result.stdout
 
 
-def test_browser_filter_excludes_nested_files_with_the_same_suffix(gate):
+def test_missing_e2e_spec_fails_before_any_check(gate):
+    result = gate.run("frontend/e2e/missing.spec.ts")
+    assert result.returncode != 0
+    assert "missing file" in result.stderr.lower()
+    assert gate.calls == []
+
+
+def test_node_id_on_an_e2e_spec_is_an_invalid_node_id(gate):
     gate.file("frontend/e2e/a.spec.ts")
-    result = gate.run("frontend/e2e/a.spec.ts")
-    assert result.returncode == 0, result.stderr
-    pattern = gate.calls[-1][1][-1]
-    assert re.search(pattern, str(gate.root / "frontend/e2e/a.spec.ts"))
-    assert not re.search(pattern, str(gate.root / "frontend/e2e/nested/e2e/a.spec.ts"))
+    result = gate.run("frontend/e2e/a.spec.ts::node")
+    assert result.returncode != 0
+    assert "node id" in result.stderr.lower()
+
+
+def test_readme_says_make_fast_skips_e2e_specs():
+    paragraph = next(line for line in (ROOT / "README.md").read_text().splitlines()
+                     if line.startswith("`make fast` runs"))
+    assert re.search(r"e2e.*skipped|skips.*e2e", paragraph, re.I)
+    assert "make gate" in paragraph and "CI" in paragraph
 
 
 @pytest.mark.parametrize("failed", [
     "pnpm lint", "pnpm typecheck",
     "uv run --locked python -m pytest -q tests/test_alpha.py",
-    "pnpm exec vitest run --config vitest.fast.config.ts", "pnpm build",
-    "pnpm exec playwright test",
+    "pnpm exec vitest run --config vitest.fast.config.ts",
 ])
 def test_any_failed_check_fails_the_fast_gate(gate, failed):
     for path in ("tests/test_alpha.py", "frontend/src/a.test.ts", "frontend/e2e/a.spec.ts"):
